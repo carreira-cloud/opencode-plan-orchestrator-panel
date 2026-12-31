@@ -251,6 +251,26 @@ The plugin is installed globally (`@plannotator/opencode` in `opencode.json`) wi
 `planningAgents` is why the coordinator can submit a plan for review through
 Plannotator's `submit_plan`; the default only covers the built-in `plan` agent.
 
+## Web
+
+The listener serves a browser view of the same data the panel shows:
+
+```
+http://127.0.0.1:9464/          # HTML: every plan, deliverables, gate audit
+http://127.0.0.1:9464/metrics   # Prometheus
+http://127.0.0.1:9464/audit     # JSON for all plans
+```
+
+It is server-rendered from the same parser and the same auditor, with **no
+dependency on which OpenCode client is attached** — which matters, because
+OpenCode's `wasm32` web build only runs precompiled built-in bundles and does not
+load third-party plugin folders. The TUI panel (`./tui`) exists only in a terminal
+and there is no `plugin.toml`/GUI half here, so the browser gets the HTTP surface
+instead of a native panel.
+
+Every interpolated value is escaped (`escapeHtml`): plan titles and goals are
+written by agents, and a ledger must not be able to inject markup into this page.
+
 ## Audit (read-only)
 
 The plugin also checks whether the plan followed its own protocol. It computes the

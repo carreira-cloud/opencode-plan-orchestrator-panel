@@ -14,6 +14,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { loadPlans, resolveOrchestrationRoot, type PlanSnapshot } from "./state.ts"
 import { renderMetrics } from "./metrics.ts"
+import { renderPlansPage } from "./web.ts"
 import { auditPlan } from "./audit.ts"
 import { resolveProbes } from "./probes.ts"
 import type { ResolvedProbes } from "./audit.ts"
@@ -144,7 +145,13 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
         return
       }
 
-      if (path === "/" || path === "/plans") {
+      if (path === "/") {
+        // A browser gets the panel's content; scripts keep using /plans.
+        sendText(response, 200, renderPlansPage(plans, { root }), "text/html; charset=utf-8")
+        return
+      }
+
+      if (path === "/plans") {
         sendJson(response, 200, {
           root,
           count: plans.length,
