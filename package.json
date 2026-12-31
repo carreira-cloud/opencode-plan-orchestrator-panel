@@ -4,6 +4,17 @@
   "private": true,
   "type": "module",
   "description": "OpenCode TUI panel and /metrics endpoint for plan-orchestrator plan state",
+  "repository": "git+https://github.com/carreira-cloud/opencode-plan-orchestrator-panel.git",
+  "homepage": "https://carreira.cloud/harness/",
+  "license": "MIT",
+  "keywords": [
+    "opencode",
+    "plugin",
+    "orchestrator",
+    "observability",
+    "prometheus",
+    "agents"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx"

@@ -1,11 +1,24 @@
 # plan-orchestrator-panel
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenCode V2](https://img.shields.io/badge/OpenCode-V2-black.svg)](https://opencode.ai)
+[![Release v0.4.0](https://img.shields.io/badge/release-v0.4.0-blue.svg)](https://github.com/carreira-cloud/opencode-plan-orchestrator-panel/releases)
+
 OpenCode plugin that surfaces the plan orchestrator's state two ways:
 
 - **TUI panel** — the active plan, its progress bar and its deliverables, live from `.orchestration/<plan-slug>/state.md`.
 - **HTTP endpoint** — Prometheus metrics and JSON on `http://127.0.0.1:9464` (no dependency on the OpenCode API port).
 
 Both read the same parser, so the panel and the scrape can never disagree.
+
+## Part of the Agent Harness
+
+This repository is one piece of the **Agent Harness** consulting kit:
+
+- **[opencode-eval-ops](https://github.com/carreira-cloud/opencode-eval-ops)** — the protocol: the `Plan Orchestrator` agent, the `opencode-subagent-orchestrator` skill and the model-matrix example, shipped as one OpenCode plugin.
+- **[plan-orchestrator-panel](https://github.com/carreira-cloud/opencode-plan-orchestrator-panel)** — observability and gates: the TUI plan panel and the Prometheus metrics endpoint.
+- **[llm-eval-ops](https://github.com/carreira-cloud/llm-eval-ops)** — the measurement: session harvest, KPIs and eval runs.
+- **Landing page** — [carreira.cloud/harness](https://carreira.cloud/harness/): the kit overview and entry point.
 
 ## Why a separate port
 
