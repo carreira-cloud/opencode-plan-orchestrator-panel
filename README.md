@@ -1,0 +1,400 @@
+# plan-orchestrator-panel
+
+OpenCode plugin that surfaces the plan orchestrator's state two ways:
+
+- **TUI panel** — the active plan, its progress bar and its deliverables, live from `.orchestration/<plan-slug>/state.md`.
+- **HTTP endpoint** — Prometheus metrics and JSON on `http://127.0.0.1:9464` (no dependency on the OpenCode API port).
+
+Both read the same parser, so the panel and the scrape can never disagree.
+
+## Why a separate port
+
+OpenCode plugins cannot mount routes on the OpenCode API server (the server plugin
+context exposes tools, hooks, transforms and events — no route registration). The
+server part therefore starts its own small listener, which is what Prometheus
+scrapes. It binds `127.0.0.1` by default.
+
+## Layout
+
+```
+plan-orchestrator-panel/
+├── package.json          # exports "." (server) and "./tui" (panel)
+├── tsconfig.json
+├── src/
+│   ├── index.ts          # server part: starts/stops the listener
+│   ├── tui.tsx           # TUI part: panel, keys, resume/annotate
+│   └── core/
+│       ├── state.ts      # .orchestration discovery + state.md parser
+│       ├── audit.ts      # rule contract, pipeline, rollup
+│       ├── probes.ts     # git/fs probes, memoised and budgeted
+│       ├── history.ts    # snapshot ring (schema v2) + diff
+│       ├── metrics.ts    # Prometheus exposition
+│       ├── http.ts       # routes (host-independent)
+│       ├── resume.ts     # resume intents + annotate target
+│       ├── launch.ts     # preflight + Plannotator binary resolution
+│       └── rules/
+│           ├── gates.ts  # G1–G14
+│           ├── drift.ts  # DR1–DR3
+│           └── index.ts  # catalogue + scrape subset
+└── test/                 # state, audit, drift, history, metrics, probes,
+                          # resume, launch, http, corpus
+```
+
+## Install
+
+The plugin is a package directory inside a discovered `plugins/` folder, so it
+needs no `opencode.json` entry beyond optional configuration:
+
+```
+~/.config/opencode/plugins/plan-orchestrator-panel/   # global, all projects
+<repo>/.opencode/plugins/plan-orchestrator-panel/     # project only
+```
+
+OpenCode picks up direct files and immediate package directories from both
+locations. Saving a file in the directory hot-reloads the plugin (allow a few
+seconds); `/reload` forces it.
+
+Verify it loaded:
+
+```sh
+opencode plugin list | grep plan-orchestrator-panel
+curl -s localhost:9464/plans | head
+```
+
+## Configure
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "./plugins/plan-orchestrator-panel",
+      "options": {
+        "port": 9464,          // listener port
+        "host": "127.0.0.1",   // "0.0.0.0" to allow a remote Prometheus
+        "directory": "/repo",  // explicit root holding .orchestration/
+        "metrics": true        // false = panel only, no listener
+      }
+    }
+  ]
+}
+```
+
+Root resolution tries, in order: `directory`, `location.project.canonical`,
+`location.project.directory`, `location.directory`, then `process.cwd()`. Each is
+walked upwards for `.orchestration/`, and finally its immediate children are
+searched — a global install can be loaded for `$HOME` while the plans live in a
+workspace directly below it. Once a root that holds plans is found it is kept, so
+a plan started later still appears.
+
+## Panel
+
+| Key | Action |
+| --- | --- |
+| `/plan` | pick a plan (dialog when several) and open the panel |
+| `/plan <slug>` | open one plan directly |
+| `↑` / `↓` (or `k` / `j`) | move between deliverables — works in the list and while a detail is open |
+| `return` | open the selected deliverable's detail; `return` again goes back to the list |
+| `g` | toggle the gate audit view (one line per ledger rule; probe-backed rules are on `/plan/<slug>/audit`) |
+| `p` | switch between the current plan and the list of every plan |
+| `n` | jump to the next deliverable that is not approved |
+| `s` | resume: preflight, confirm, then launch a run for the selected deliverable |
+| `o` | open the plan in Plannotator for review/annotation |
+| `r` | re-read the ledger now |
+| `f` | fullscreen |
+| `escape` / `q` | close |
+
+The detail view shows the goal, status, builder, stack, dependencies, skills,
+artefacts, **acceptance criteria** (one bullet per criterion, `; `-separated cells
+are split) and the verification command, plus the status verdict exactly as
+written in `state.md`. Missing criteria are stated as "not recorded in the
+backlog" rather than left blank, and very long fields are clipped so one row
+cannot push the panel out of view.
+
+A plan whose rules could not decide shows `N rule(s) could not decide` in dim —
+never in red, because `unknown` is not a finding. The panel refreshes every 3 s. `home.footer.status` also carries a
+`PLAN 2/5` badge that refreshes every 15 s.
+
+Deliverable status is normalised from the free-text status cell:
+
+| Canonical | Recognises |
+| --- | --- |
+| `approved` | APPROVED, CERTIFIED, DONE, COMPLETE, COMPLETO, CONCLUÍDO, MERGED, CLOSED, BUILT, SHIPPED |
+| `in_progress` | in-progress, in-review, building, reviewing, running, active, wip, em curso, em andamento |
+| `pending` | pending, pendente, not-started, todo, queued, open, por fazer |
+| `escalated` | any `escalat…` |
+| `blocked` | blocked, blocking, gated, bloqueado |
+| `other` | blank, `—`, or anything unrecognised |
+
+Because `state.md` is free-form Markdown, the parser is defensive and reports what
+it had to guess:
+
+- a row with a different cell count than the header is still read (status is the
+  last column; a shell pipeline in a verification cell adds a stray `|`);
+- a row that omits its status falls back to the verdict recorded for that
+  deliverable elsewhere in the document;
+- a bullet-list backlog (`### D1 — goal` with `- **Status**: …`) is read when the
+  plan has no backlog table.
+
+Every such assumption lands in the panel as a parse warning and in
+`plan_orchestrator_parse_warnings`.
+
+## Endpoints
+
+| Route | Returns |
+| --- | --- |
+| `GET /metrics` | Prometheus text exposition (`?plan=<slug>` narrows to one plan) |
+| `GET /plans` | JSON summary of every plan |
+| `GET /plan/<slug>` | JSON snapshot (tasks with acceptance criteria and builder fields, budget, rounds, escalations, warnings) |
+| `GET /plan/<slug>/tasks` | JSON task array |
+| `GET /healthz` | `ok` — for liveness probes |
+
+## Resume and launch
+
+`s` resumes the selected deliverable (or the plan). It is deliberately a sequence,
+not a single action:
+
+1. **Preflight** decides whether a run may happen at all.
+2. **Confirmation** shows the exact model, agent and remaining budget.
+3. Only then does it spawn `opencode run` (detached) with the prompt built from the
+   ledger.
+
+A resume intent is written first, so a launch always leaves a trace of why:
+
+```
+$XDG_STATE_HOME/opencode/plan-orchestrator-panel/intents/<slug>.json
+{ "slug": "...", "deliverable": "D3", "title": "...", "prompt": "...", "at": ... }
+```
+
+### Preflight rules
+
+| rule | effect |
+| --- | --- |
+| model matrix readable and has `models.build` | **blocker** |
+| `options.agent` exists as `agents/<id>.md` | **blocker** when named but missing |
+| plan has a round ledger | **blocker** — nothing to resume from |
+| target deliverable is not already approved | **blocker** |
+| plan still has work (not all approved) | **blocker** when nothing is left |
+| `subagent runs` remaining readable and `>= 2` | **blocker** — the protocol's escalation floor |
+| open escalation recorded | **warning** — confirming the launch *is* the decision |
+| model on a `singleSlot` provider | **warning** — a concurrent run swaps models |
+
+Measured on the 29 plans in this repo: **6 launchable**, 10 have a ledger and work
+to do, 4 of those are blocked only by an unreadable budget row, and the rest have no
+ledger or nothing left.
+
+### Options
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "./plugins/plan-orchestrator-panel",
+      "options": {
+        "agent": "orchestrator",                       // optional; CLI default otherwise
+        "allowRun": false,                             // queue the intent, never launch
+        "matrixPath": "~/.config/opencode/orchestrator-matrix.json",
+        "agentsDir": "~/.config/opencode/agents"
+      }
+    }
+  ]
+}
+```
+
+`~/.config/opencode/agents/orchestrator.md` exists, so preflight **prefers it**
+automatically (`Plan Orchestrator`, `mode: primary`, no pinned model — the matrix
+decides). Without it, a run falls back to the CLI default agent and says so in the
+confirmation dialog. Set `options.agent` to force a different persona.
+
+Nothing is ever written into `.orchestration/`; the ledger stays owned by the
+orchestrator.
+
+## Review in Plannotator
+
+`o` opens the selected plan in [Plannotator](https://plannotator.ai)'s annotation UI
+so it can be reviewed or amended, not just read.
+
+**It spawns the CLI, it does not dispatch the slash command.** Dispatching
+`plannotator-annotate` would run a prompt template that asks an *agent* to execute
+the binary — a keypress could start a budget-spending turn while the panel toasted
+success. So `o`:
+
+1. resolves the target — `PLAN.md` when recorded, otherwise `state.md`
+   (`annotateTarget` in `core/resume.ts`);
+2. resolves the binary with `resolvePlannotatorBinary()` (PATH plus `~/.local/bin`);
+3. spawns `plannotator annotate <file> --title …` and reports success only on the
+   real `spawn` event, with an `error` listener for ENOENT;
+4. when the binary is missing, writes a resume intent instead of pretending
+   something opened.
+
+The plugin is installed globally (`@plannotator/opencode` in `opencode.json`) with:
+
+```jsonc
+{
+  "package": "@plannotator/opencode",
+  "options": {
+    "workflow": "plan-agent",
+    "planningAgents": ["plan", "orchestrator"]
+  }
+}
+```
+
+`planningAgents` is why the coordinator can submit a plan for review through
+Plannotator's `submit_plan`; the default only covers the built-in `plan` agent.
+
+## Audit (read-only)
+
+The plugin also checks whether the plan followed its own protocol. It computes the
+orchestrator's 11 gate conditions from the ledger, plus drift between readings.
+
+**Nothing is enforced.** The audit never blocks, edits or re-runs anything, and
+never writes into `.orchestration/`.
+
+Drift (DR1–DR3) only decides once two **stable** readings exist: the history moved
+to schema v2, older files are ignored, and a recording is skipped when `state.md`
+changed between two reads — a torn ledger must not become the baseline.
+
+### States
+
+| state | meaning |
+| --- | --- |
+| `pass` | the condition was read and holds (may carry `m` advisories) |
+| `violated` | at least one finding of severity `C` or `M` |
+| `unknown` | the evidence to decide was not available — always with a reason |
+| `na` | the rule does not apply to this plan yet, so it is excluded from the verdict |
+
+`unknown` never masks a `violated`, and never colours the badge: with no local
+git repositories and few `evidence/` folders, most probe rules are `unknown` here,
+and turning that into alarm would train the eye to ignore it.
+
+### Rules
+
+| id | sev | what it checks |
+| --- | --- | --- |
+| G1 | C | approved deliverable has a build/gate row whose verdict says pass/green |
+| G2 | C | approved deliverable has its own approve run (early close excused) |
+| G3 | C | approved deliverable records a verification command |
+| G4 | M | review rounds gain ground (`net >= 1`) or escalate |
+| G5 | C | the two-round cap is respected unless escalated |
+| G6 | M | a fix does not open twice what it closes without a revert |
+| G7 | C | a certified plan has no **escalated or blocked** deliverable (partial coverage: certification records a deployed batch) |
+| G8 | C | final review covered four perspectives with no open C/M |
+| G9 | C | budget caps respected, reserves untouched |
+| G10 | C | a certified plan has no open escalation (placeholders and settled entries filtered) |
+| G11 | m | every deliverable records acceptance criteria |
+| G12 | m | declared `INV-*` are referenced by a verification or a criterion |
+| G13 | C | recorded commits exist in the plan's **declared** repository *(probe)* |
+| G14 | M | cited `evidence/…` files exist *(probe)* |
+| DR1 | C | approval came with a new round or commit |
+| DR2 | M | recorded budget never decreases |
+| DR3 | M | deliverable count changes only through an escalation |
+
+Gate 4 (test quality) and gate 5 (every C/M has a fix or rebuttal) are **not
+mechanised**: deciding them needs re-running code or matching free-text findings to
+commits, which a read-only auditor cannot do.
+
+### Endpoints
+
+| route | body |
+| --- | --- |
+| `GET /audit` | every plan with its verdict, rules and findings (ledger + history rules, no git) |
+| `GET /plan/<slug>/audit` | every rule with state + reason, findings, and the diff against the previous reading |
+| `GET /plan/<slug>/history` | the stored readings (`$XDG_STATE_HOME/opencode/plan-orchestrator-panel/<slug>.json`, ring of 50, deduped by `state.md` hash) |
+
+`/plan/<slug>` carries an `audit` field evaluated with **ledger rules only**
+(`auditScope: "ledger"`): the detail read must stay cheap and git-free. Probe-backed
+rules live on `/audit`.
+
+### Metrics
+
+```promql
+plan_orchestrator_audit_rule_state{plan,rule,state}   # one series per applicable rule
+plan_orchestrator_audit_findings{plan,severity}       # open findings, all severities
+plan_orchestrator_audit_findings_open{plan}    # C/M only: what should wake someone
+plan_orchestrator_audit_advisories{plan}       # m only: hygiene, never blocks
+plan_orchestrator_audit_checks{plan}
+plan_orchestrator_audit_unknown{plan}
+```
+
+Probe-backed rules (G13/G14) are excluded from the scrape on purpose: a scrape
+must never wait on git. They are evaluated on **`/plan/<slug>/audit`**, which
+resolves probes with a 500 ms budget per plan and memoises the answers. The
+top-level `/audit` stays on ledger rules (no git), so it reports G13/G14 as absent
+from its result set rather than as passing.
+
+Two probe decisions worth knowing, both learned by measuring:
+
+- **G13 only claims what it probed.** It requires the plan to declare a
+  `Repo root`, and only then does it assert a commit is absent. Without a declared
+  repository the answer is `unknown: repo-not-local` — "not in the repos I know"
+  is not "does not exist".
+- **G14 never accuses on an unchecked file.** The probe returns
+  `{ exists, checked }`; `checked: false` means the question was never asked and
+  degrades to `unknown`, because an unchecked file is not a missing file.
+
+Alert that is actually useful:
+
+```promql
+plan_orchestrator_audit_findings{severity="C"} > 0
+```
+
+## Metrics
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `plan_orchestrator_plans` | gauge | — |
+| `plan_orchestrator_plan_info` | gauge (always 1) | `plan`, `title`, `branch`, `coordinator`, `plan_ref` |
+| `plan_orchestrator_plan_last_updated_timestamp_seconds` | gauge | `plan` |
+| `plan_orchestrator_deliverables` | gauge | `plan` |
+| `plan_orchestrator_deliverables_approved` | gauge | `plan` |
+| `plan_orchestrator_progress_ratio` | gauge | `plan` |
+| `plan_orchestrator_tasks` | gauge | `plan`, `status` (zero series emitted) |
+| `plan_orchestrator_task_info` | gauge (always 1) | `plan`, `id`, `status`, `goal`, `builder` |
+| `plan_orchestrator_review_rounds_recorded` | gauge | `plan` |
+| `plan_orchestrator_final_review_rounds` | gauge | `plan` |
+| `plan_orchestrator_commits` | gauge | `plan` |
+| `plan_orchestrator_open_escalations` | gauge | `plan` |
+| `plan_orchestrator_budget_cap` | gauge | `plan`, `unit` |
+| `plan_orchestrator_budget_used` | gauge | `plan`, `unit` |
+| `plan_orchestrator_budget_remaining` | gauge | `plan`, `unit` |
+| `plan_orchestrator_parse_warnings` | gauge | `plan` |
+| `plan_orchestrator_scrape_duration_seconds` | gauge | — |
+| `plan_orchestrator_scrape_timestamp_seconds` | gauge | — |
+| `plan_orchestrator_scrapes_total` | counter | — |
+
+Budget rows whose value is a formula (`6D+18`) are exported only as the literal
+string inside `/plan/<slug>`; they are skipped in the gauge families so no
+invented number reaches a dashboard.
+
+### Prometheus
+
+```yaml
+scrape_configs:
+  - job_name: opencode-plans
+    static_configs:
+      - targets: ["127.0.0.1:9464"]
+```
+
+Useful queries:
+
+```promql
+# progress of every plan
+plan_orchestrator_progress_ratio
+
+# deliverables still open across all plans
+sum by (plan) (plan_orchestrator_tasks{status=~"pending|in_progress"})
+
+# budget burn
+plan_orchestrator_budget_used / plan_orchestrator_budget_cap
+
+# plans needing a decision
+plan_orchestrator_open_escalations > 0
+```
+
+## Development
+
+```sh
+bun test                                  # parser + exposition regressions
+bun build src/tui.tsx --external solid-js --external "solid-js/*" \
+  --external "@opencode/plugin/tui"       # syntax check for the panel
+bun build src/index.ts --target node --external "@opencode/plugin"
+```
