@@ -8,6 +8,11 @@
  *
  * Ledger text is agent-written. Every interpolated value is escaped: a plan title
  * containing markup must not become markup.
+ *
+ * Links in the page are relative (no leading slash): the sidecar is commonly
+ * mounted behind a proxy that strips a path prefix (e.g. Caddy
+ * `handle_path /panel/*`), and a root-absolute href would escape the prefix
+ * and land on whatever else the proxy routes to.
  */
 
 import { auditPlan, type PlanAudit } from "./audit.ts"
@@ -102,9 +107,9 @@ function renderPlan(plan: PlanSnapshot, audit: PlanAudit): string {
       ${findings ? `<ul class="findings">${findings}</ul>` : ""}
     </details>
     <p class="links">
-      <a href="/plan/${encodeURIComponent(plan.slug)}/audit">audit.json</a> ·
-      <a href="/plan/${encodeURIComponent(plan.slug)}/tasks">tasks.json</a> ·
-      <a href="/plan/${encodeURIComponent(plan.slug)}/history">history.json</a>
+      <a href="plan/${encodeURIComponent(plan.slug)}/audit">audit.json</a> ·
+      <a href="plan/${encodeURIComponent(plan.slug)}/tasks">tasks.json</a> ·
+      <a href="plan/${encodeURIComponent(plan.slug)}/history">history.json</a>
     </p>
   </section>`
 }
@@ -157,7 +162,7 @@ export function renderPlansPage(plans: readonly PlanSnapshot[], options: { root?
   <span class="verdict-pass">${summary.pass} pass</span> ·
   <span class="verdict-violated">${summary.violated} violated</span> ·
   <span class="verdict-unknown">${summary.unknown} undecided</span> ·
-  <a href="/metrics">/metrics</a> · <a href="/audit">/audit</a>
+  <a href="metrics">/metrics</a> · <a href="audit">/audit</a>
 </p>
 ${sections || '<p class="muted">no plans under .orchestration/</p>'}
 <p class="top">Audit is ledger-only here; probe-backed rules are on each plan&rsquo;s <code>audit.json</code>.</p>

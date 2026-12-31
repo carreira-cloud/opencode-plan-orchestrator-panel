@@ -45,6 +45,19 @@ describe("renderPlansPage", () => {
     expect(html).toContain("/metrics")
   })
 
+  // The sidecar is commonly mounted behind a stripping path-prefix proxy (e.g.
+  // Caddy handle_path /panel/*): a root-absolute href escapes the prefix and
+  // lands on a different upstream app. Relative links work at root and under
+  // any prefix.
+  test("emits prefix-safe relative links, never root-absolute ones", () => {
+    const html = renderPlansPage([snapshotFromMarkdown("demo", MARKDOWN)], { root: "/repo" })
+    expect(html).toMatch(/href="plan\//)
+    expect(html).toContain('href="metrics"')
+    expect(html).toContain('href="audit"')
+    expect(html).not.toMatch(/href="\//)
+    expect(html).not.toMatch(/src="\//)
+  })
+
   test("escapes a hostile title and goal instead of rendering them", () => {
     const hostile = snapshotFromMarkdown(
       "demo",
