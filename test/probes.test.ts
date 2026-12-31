@@ -6,13 +6,17 @@
  */
 
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises"
+import { execFile, execFileSync } from "node:child_process"
+import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { promisify } from "node:util"
 import { auditPlan, emptyProbes, type ResolvedProbes } from "../src/core/audit.ts"
 import { classifyGitError, probeTargets, resolveProbes } from "../src/core/probes.ts"
 import { snapshotFromMarkdown } from "../src/core/state.ts"
 import { RULES } from "../src/core/rules/index.ts"
+
+const run = promisify(execFile)
 
 const RULES_BY_ID = (id: string) => {
   const found = RULES.find((rule) => rule.id === id)
@@ -179,5 +183,52 @@ describe("G13 without a declared repository", () => {
     expect(g13.state).toBe("unknown")
     expect(g13.reason).toBe("repo-not-local")
     expect(g13.findings).toEqual([])
+  })
+})
+
+describe("describeBuild memoisation", () => {
+  /**
+   * r1 m-2: the commit identity must be one-shot per process — the code a
+   * process runs cannot change without a restart. The fixture copies the core
+   * modules into a throwaway git repository so HEAD can move under the test;
+   * the subprocess ages the clock past the dirty TTL between the two
+   * readings. Without the fix (TTL re-read of commit), the second reading
+   * reports the NEW head — the stale-module symptom `/version` exists to
+   * close.
+   */
+  test("commit identity is one-shot while the working tree is re-read", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pop-build-"))
+    await cp(join(import.meta.dir, "..", "src", "core"), join(root, "src", "core"), { recursive: true })
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", root, "-c", "user.email=test@test", "-c", "user.name=test", ...args], { encoding: "utf8" })
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "first")
+    const firstHead = git("rev-parse", "HEAD").trim()
+
+    const scriptPath = join(root, "probe.ts")
+    await writeFile(
+      scriptPath,
+      [
+        "const realNow = Date.now",
+        "let offset = 0",
+        "Date.now = () => realNow() + offset",
+        "const { describeBuild } = await import(" + JSON.stringify(join(root, "src", "core", "probes.ts")) + ")",
+        "const first = await describeBuild()",
+        "const { execFileSync } = await import('node:child_process')",
+        "execFileSync('git', ['-C', " + JSON.stringify(root) + ", '-c', 'user.email=test@test', '-c', 'user.name=test', 'commit', '--allow-empty', '-q', '-m', 'second'])",
+        "offset += 61_000",
+        "const second = await describeBuild()",
+        "const head = execFileSync('git', ['-C', " + JSON.stringify(root) + ", 'rev-parse', 'HEAD']).toString().trim()",
+        "console.log(JSON.stringify({ firstCommit: first.commit, secondCommit: second.commit, head }))",
+      ].join("\n"),
+      "utf8",
+    )
+
+    const { stdout } = await run(process.execPath, [scriptPath])
+    const facts = JSON.parse(stdout) as { firstCommit: string | null; secondCommit: string | null; head: string }
+    expect(facts.firstCommit).toBe(firstHead)
+    expect(facts.head).not.toBe(firstHead) // HEAD really moved under the test
+    expect(facts.secondCommit).toBe(firstHead) // one-shot: not re-read after the TTL
   })
 })

@@ -255,7 +255,17 @@ export interface BuildFacts {
 }
 
 const BUILD_CACHE_MS = 60_000
-let buildCache: { at: number; facts: BuildFacts } | undefined
+/**
+ * Commit identity is memoised once per process; the dirty flag keeps a TTL.
+ *
+ * The code a process runs cannot change without a restart, so re-reading HEAD
+ * after an in-place checkout would report a commit newer than the running
+ * code — masking the stale-module symptom `/version` exists to close. The
+ * working tree, by contrast, can change under a running process, so `dirty`
+ * keeps the TTL like every other probe.
+ */
+let commitIdentity: Promise<{ commit: string | null; tag: string | null }> | undefined
+let dirtyCache: { at: number; dirty: boolean | null } | undefined
 
 /**
  * Identifies the build this process runs: the HEAD commit, the dirty flag and
@@ -264,13 +274,8 @@ let buildCache: { at: number; facts: BuildFacts } | undefined
  * The panel runs from a checkout (sidecar, development) or from a cached
  * clone; when that directory is not a git repository the facts degrade to
  * `null` instead of guessing from some parent directory.
- *
- * Memoised like every other probe: `/version` is a diagnostic, and the usual
- * trigger to look at it — a restart — starts a fresh process anyway.
  */
 export async function describeBuild(): Promise<BuildFacts> {
-  if (buildCache && Date.now() - buildCache.at < BUILD_CACHE_MS) return buildCache.facts
-
   // src/core/ sits two levels below the repository root, in every install shape.
   // `import.meta.dir` rather than `node:url`: bun build's default (browser)
   // target has no `fileURLToPath` polyfill, and this repo is bun-only anyway.
@@ -280,17 +285,25 @@ export async function describeBuild(): Promise<BuildFacts> {
     return stdout.trim()
   }
 
-  const [commit, porcelain, tag] = await Promise.all([
-    git(["rev-parse", "HEAD"]).catch(() => ""),
-    git(["status", "--porcelain"]).catch(() => null),
-    git(["describe", "--tags", "--abbrev=0"]).catch(() => ""),
-  ])
-
-  const facts: BuildFacts = {
-    commit: commit || null,
-    dirty: porcelain === null ? null : porcelain.length > 0,
-    tag: tag || null,
+  if (commitIdentity === undefined) {
+    commitIdentity = (async () => {
+      const [commit, tag] = await Promise.all([
+        git(["rev-parse", "HEAD"]).catch(() => ""),
+        git(["describe", "--tags", "--abbrev=0"]).catch(() => ""),
+      ])
+      return { commit: commit || null, tag: tag || null }
+    })()
   }
-  buildCache = { at: Date.now(), facts }
-  return facts
+  const identity = await commitIdentity
+
+  let dirty: boolean | null
+  if (dirtyCache && Date.now() - dirtyCache.at < BUILD_CACHE_MS) {
+    dirty = dirtyCache.dirty
+  } else {
+    const porcelain = await git(["status", "--porcelain"]).catch(() => null)
+    dirty = porcelain === null ? null : porcelain.length > 0
+    dirtyCache = { at: Date.now(), dirty }
+  }
+
+  return { ...identity, dirty }
 }

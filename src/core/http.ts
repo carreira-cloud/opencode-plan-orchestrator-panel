@@ -161,6 +161,27 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
         return
       }
 
+      if (path === "/version") {
+        // Names the build that is actually running: package identity, the git
+        // facts of the module's repository, how the listener was started, and
+        // the .orchestration root the other routes serve. Dispatched BEFORE
+        // collect(): naming the build must not depend on plan loading — a
+        // failing loadPlans would otherwise turn this endpoint into a 500.
+        // It needs the resolved orchestration root, not the plans.
+        const versionRoot = options.root ?? sticky ?? (await resolveOrchestrationRoot(starts))
+        const [identity, build] = await Promise.all([packageIdentity, describeBuild()])
+        sendJson(response, 200, {
+          name: identity.name,
+          version: identity.version,
+          commit: build.commit,
+          dirty: build.dirty,
+          tag: build.tag,
+          listener: listenerKind,
+          root: versionRoot,
+        })
+        return
+      }
+
       const startedAt = performance.now()
       const { root, plans } = await collect()
       const elapsed = performance.now() - startedAt
@@ -200,23 +221,6 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
             openEscalations: plan.escalations.length,
             updatedAt: plan.updatedAt > 0 ? new Date(plan.updatedAt).toISOString() : undefined,
           })),
-        })
-        return
-      }
-
-      if (path === "/version") {
-        // Names the build that is actually running: package identity, the git
-        // facts of the module's repository, how the listener was started, and
-        // the .orchestration root the other routes serve.
-        const [identity, build] = await Promise.all([packageIdentity, describeBuild()])
-        sendJson(response, 200, {
-          name: identity.name,
-          version: identity.version,
-          commit: build.commit,
-          dirty: build.dirty,
-          tag: build.tag,
-          listener: listenerKind,
-          root,
         })
         return
       }

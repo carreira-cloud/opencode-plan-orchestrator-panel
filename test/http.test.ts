@@ -8,7 +8,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -204,5 +204,53 @@ describe("version", () => {
     expect(index.endpoints).toContain("/version")
     const notFound = (await (await get("/no-such-route")).json()) as { endpoints: string[] }
     expect(notFound.endpoints).toContain("/version")
+  })
+})
+
+describe("version resilience", () => {
+  /**
+   * r1 m-1: plan loading is down in a copied tree. /version must still answer
+   * 200 — it names the running build and must not depend on collect(). The
+   * fixture patches the COPY's loadPlans to throw; the production tree stays
+   * untouched. Without the fix (/version dispatched after collect()) this
+   * fails: the route 500s like /plans does.
+   */
+  test("/version answers 200 when plan loading fails", async () => {
+    const fixtureRoot = await mkdtemp(join(tmpdir(), "pop-version-"))
+    await mkdir(join(fixtureRoot, ".orchestration", "demo"), { recursive: true })
+    await writeFile(join(fixtureRoot, ".orchestration", "demo", "state.md"), state(LEDGER), "utf8")
+    await cp(join(repoRoot, "src", "core"), join(fixtureRoot, "src", "core"), { recursive: true })
+    await cp(join(repoRoot, "package.json"), join(fixtureRoot, "package.json"))
+
+    const statePath = join(fixtureRoot, "src", "core", "state.ts")
+    const source = await readFile(statePath, "utf8")
+    const patched = source.replace(
+      "export async function loadPlans(root: string): Promise<PlanSnapshot[]> {\n  const slugs = await listPlanSlugs(root)",
+      'export async function loadPlans(root: string): Promise<PlanSnapshot[]> {\n  throw new Error("fixture: plan loading is down")\n  const slugs = await listPlanSlugs(root)',
+    )
+    expect(patched).not.toBe(source) // fixture drift guard: the patch target must exist
+    await writeFile(statePath, patched, "utf8")
+
+    const scriptPath = join(fixtureRoot, "probe.ts")
+    await writeFile(
+      scriptPath,
+      [
+        "const { startPlanServer } = await import(" + JSON.stringify(join(fixtureRoot, "src", "core", "http.ts")) + ")",
+        "const server = await startPlanServer({ root: " + JSON.stringify(fixtureRoot) + ", port: 0, reconcile: false })",
+        "try {",
+        "  const version = await fetch(server.url + '/version')",
+        "  const plans = await fetch(server.url + '/plans')",
+        "  console.log(JSON.stringify({ version: version.status, plans: plans.status }))",
+        "} finally {",
+        "  await server.close()",
+        "}",
+      ].join("\n"),
+      "utf8",
+    )
+
+    const { stdout } = await run(process.execPath, [scriptPath])
+    const result = JSON.parse(stdout) as { version: number; plans: number }
+    expect(result.version).toBe(200)
+    expect(result.plans).toBe(500)
   })
 })
