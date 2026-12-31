@@ -31,16 +31,20 @@ export interface PluginOptions {
   readonly metrics?: boolean
   /** Set to false to skip the startup matrix↔session reconcile line. */
   readonly reconcile?: boolean
+  /** Wall-clock budget for the startup reconcile observation, in ms. Default 2000. */
+  readonly reconcileTimeoutMs?: number
 }
 
 function readOptions(raw: Record<string, unknown>): PluginOptions {
   const port = Number(raw.port)
+  const reconcileTimeoutMs = Number(raw.reconcileTimeoutMs)
   return {
     port: Number.isFinite(port) && port > 0 ? port : undefined,
     host: typeof raw.host === "string" && raw.host.length > 0 ? raw.host : undefined,
     directory: typeof raw.directory === "string" && raw.directory.length > 0 ? raw.directory : undefined,
     metrics: raw.metrics === false ? false : undefined,
     reconcile: raw.reconcile === false ? false : undefined,
+    reconcileTimeoutMs: Number.isFinite(reconcileTimeoutMs) && reconcileTimeoutMs > 0 ? reconcileTimeoutMs : undefined,
   }
 }
 
@@ -75,7 +79,7 @@ export default Plugin.define({
 
     let server: PlanServer | undefined
     try {
-      server = await startPlanServer({ starts, port: options.port, host: options.host, listener: "plugin", reconcile: options.reconcile })
+      server = await startPlanServer({ starts, port: options.port, host: options.host, listener: "plugin", reconcile: options.reconcile, reconcileTimeoutMs: options.reconcileTimeoutMs })
     } catch (error) {
       // A busy port must never break the host: the panel stays usable without metrics.
       const message = error instanceof Error ? error.message : String(error)

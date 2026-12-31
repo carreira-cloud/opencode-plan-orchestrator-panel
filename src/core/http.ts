@@ -45,6 +45,8 @@ export interface PlanServerOptions {
   readonly matrixPath?: string
   /** Observation source for the reconcile; defaults to best-effort session observation. */
   readonly observe?: (matrix: Matrix | undefined) => Promise<Observado>
+  /** Wall-clock budget for the startup reconcile observation, in ms. Defaults to 2000 (reconcile.ts). */
+  readonly reconcileTimeoutMs?: number
 }
 
 export interface PlanServer {
@@ -347,7 +349,7 @@ export async function startPlanServer(options: PlanServerOptions = {}): Promise<
   if (options.reconcile !== false) {
     try {
       const matrix = readMatrix(options.matrixPath ?? defaultMatrixPath())
-      const observado = options.observe ? await options.observe(matrix) : await observeRoles(matrix)
+      const observado = options.observe ? await options.observe(matrix) : await observeRoles(matrix, { timeoutMs: options.reconcileTimeoutMs })
       console.log(`[plan-orchestrator-panel] reconcile: ${formatReconcileLine(reconcile(matrix, observado))}`)
     } catch (error) {
       console.log(`[plan-orchestrator-panel] reconcile: unknown (${error instanceof Error ? error.message : String(error)})`)

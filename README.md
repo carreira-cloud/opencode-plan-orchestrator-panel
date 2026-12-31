@@ -58,7 +58,7 @@ or point at a checkout (what this machine does, for development):
 ```
 
 Note that these two are different sources of truth: with the git spec, edits in
-the local directory are ignored in favour of the cached clone. Choose one.
+the local directory are ignored in favour of the cached snapshot. Choose one.
 
 OpenCode picks up direct files and immediate package directories from both
 locations. Saving a file in the directory hot-reloads the plugin (allow a few
@@ -70,6 +70,38 @@ Verify it loaded:
 opencode plugin list | grep plan-orchestrator-panel
 curl -s localhost:9464/plans | head
 ```
+
+### Updating a git-spec install
+
+The git spec resolves once into an npm-cache snapshot —
+`~/.cache/opencode/npm/git-<repo>-<spec-hash>/node_modules/<pkg>/` — a packed
+copy with **no `.git`** and no hot reload. A bare repository spec (no `#branch`,
+`#tag` or `#commit`) **stays on the version it installed**: restarting OpenCode
+does not re-resolve it. (Verified live 2026-12-31: the cache kept the snapshot
+installed at 15:12 while the remote had moved on, and `opencode plugin check`
+reported `plan-orchestrator-panel <old-commit> (update available)`.)
+
+Rollout procedure — the remote is the source the git spec resolves from:
+
+1. push the commit to GitHub (the dev checkout stays the sidecar's source of truth);
+2. `opencode plugin check` — reports the outdated snapshot;
+3. `opencode plugin update git+https://github.com/carreira-cloud/opencode-plan-orchestrator-panel.git`
+   (or bare `opencode plugin update` for every outdated package) — installs the
+   new snapshot;
+4. `opencode service restart` — a running service keeps the loaded module in
+   memory; the server loads cached package plugins immediately at startup;
+5. verify: `opencode plugin list` shows the new commit — it reports the cache,
+   not the loaded module. The panel's own `/version` from a cached snapshot
+   degrades `commit`/`tag`/`dirty` to `null` (no `.git` to read), so the
+   build-identity check (`/version.commit == HEAD`, `dirty: false`) runs against
+   the **sidecar** from the checkout, not the git-spec copy.
+
+Clearing the cache or re-running `opencode plugin add` is not the update
+mechanism — `plugin check` reports and `plugin update` installs (OpenCode V2
+docs, "Configure plugins"). To make the plugin follow the branch automatically,
+write the spec with a branch (`git+https://…git#main`): OpenCode then checks on
+startup and every 24 hours, installs a newer version and reloads it; a full
+commit hash in the spec stays pinned forever.
 
 ## Configure
 
@@ -157,7 +189,18 @@ Every such assumption lands in the panel as a parse warning and in
 | `GET /plan/<slug>` | JSON snapshot (tasks with acceptance criteria and builder fields, budget, rounds, escalations, warnings) |
 | `GET /plan/<slug>/tasks` | JSON task array |
 | `GET /healthz` | `ok` — for liveness probes |
-| `GET /version` | JSON build identity: package version, git commit, dirty flag, latest reachable tag, listener kind, `.orchestration` root |
+| `GET /version` | JSON build identity — all seven fields: `name` and `version` (package.json), git `commit` (HEAD), `dirty` flag, latest reachable `tag`, `listener` kind, `.orchestration` `root` |
+
+`/version` notes: `commit`+`tag` are memoised **once per process** — the code a
+process runs cannot change without a restart, so re-reading HEAD would report a
+commit newer than the running code (the stale-module symptom the route exists to
+close); `dirty` keeps a 60 s TTL. Consequence: after tagging the same commit,
+`/version.tag` stays stale until the next safe sidecar restart. The git `tag`
+is the **authoritative build identity** — package.json `version` follows the
+repo convention of staying at `0.1.0` (recorded coordinator decision; do not
+bump it per release). From a git-spec cached snapshot there is no `.git`, so
+`commit`/`tag`/`dirty` degrade to `null` — the identity check runs against the
+sidecar from the checkout (Two topologies, below).
 
 ## Resume and launch
 
@@ -219,7 +262,9 @@ above, and a TUI footer chip. The chip is verified by tests; its **live in-plugi
 rendering is a documented gap** — it cannot be observed without killing the running
 OpenCode session, exactly as the sidecar `/version` route was verified live via the
 sidecar and not in-plugin. Set `"reconcile": false` in the plugin options to skip the
-startup line.
+startup line, and `"reconcileTimeoutMs"` (default 2000) to budget the observation
+query — a slow session API then costs at most that many milliseconds of startup,
+never seconds.
 
 ### Options
 
@@ -421,6 +466,40 @@ Alert that is actually useful:
 ```promql
 plan_orchestrator_audit_findings{severity="C"} > 0
 ```
+
+## Agreement check
+
+`bin/check-agreement.ts` is the one agreement check the harness composition asks
+for (`~/.config/opencode/HARNESS.md`, "What is missing" #2). It verifies the four
+contracts that convention alone never enforced — read-only by construction (it
+reads, parses and reports; never writes, restarts or spawns):
+
+| check | what it verifies |
+| --- | --- |
+| `agent-roles` | the roles the orchestrator agent names (`models.*`) exist in the matrix |
+| `build-agreement` | the matrix the launch preflight resolves (same resolver, `~` expanded) is the one the agent reads, and `models.build` has the `provider/model` shape |
+| `ledger-parse` | every `state.md` under `.orchestration/` parses with zero warnings |
+| `plugin-ids` | no plugin id resolves twice (opencode.json vs the local discovery dir — the recorded failure was a local checkout and the git spec both resolving to this panel) |
+
+```sh
+bun bin/check-agreement.ts           # human report — exit 0 when all agree, 1 otherwise
+bun bin/check-agreement.ts --json    # machine-readable report
+bun bin/check-agreement.ts --help    # usage + the path flags
+```
+
+Six path flags, all accepting `~` (expanded, never fed to the filesystem raw):
+`--agents-dir`, `--matrix`, `--orchestration-dir`, `--config`, `--discovery-dir`,
+`--npm-cache`. Defaults: `~/.config/opencode/agents`, the preflight's matrix
+resolver, `~/Projects/.orchestration`, `~/.config/opencode/opencode.json`,
+`~/.config/opencode/plugins`, `~/.cache/opencode/npm`.
+
+**Known-failing baseline (real corpus, 2026-12-31): exit 1, 41 findings** — parse
+warnings across **20 of the 30** slugs are pre-existing ledger drift (wrong cell
+counts, missing budget sections, unlinked ledger headings), recorded before this
+check existed. The harness-agreement ledger's Follow-ups names the normalization
+plan for those 20 ledgers, and this check becomes the verification that
+normalization worked: exit 0 when the corpus is clean. A failure on a real
+config file is a finding to report, not a reason to weaken the check.
 
 ## Metrics
 

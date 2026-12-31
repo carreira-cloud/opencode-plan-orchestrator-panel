@@ -15,7 +15,7 @@
 
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import {
   loadPlans,
   resolveOrchestrationRoot,
@@ -28,7 +28,7 @@ import { auditPlan, type PlanAudit, type Severity } from "./core/audit.ts"
 import { METRIC_RULES, RULES } from "./core/rules/index.ts"
 import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./core/resume.ts"
 import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
-import { observeRoles, chipFrom } from "./core/reconcile.ts"
+import { observeRoles, chipFrom, type Observado } from "./core/reconcile.ts"
 import { spawn } from "node:child_process"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
@@ -48,6 +48,17 @@ const REFRESH_MS = 3000
 /** Upper bounds that keep a long ledger row from pushing the panel out of view. */
 const MAX_CRITERIA = 8
 const MAX_CRITERIA_CHARS = 220
+
+/**
+ * The reconcile observation budget from plugin options (final r1 m-2).
+ *
+ * Same narrowing as the server entry: a finite positive number or nothing —
+ * undefined keeps observeRoles' 2 s default, so behaviour stays byte-identical.
+ */
+function reconcileTimeoutMs(options: unknown): number | undefined {
+  const timeout = Number((options as Record<string, unknown> | undefined)?.reconcileTimeoutMs)
+  return Number.isFinite(timeout) && timeout > 0 ? timeout : undefined
+}
 
 type Colors = ReturnType<typeof palette>
 
@@ -344,7 +355,7 @@ function PlansView(props: {
 }
 
 /** The panel body. Re-reads the ledger while open so a running plan updates live. */
-function PlanPanel(props: { panel: PanelInput; slug: string; root: string; onSelect: (slug: string) => void }) {
+function PlanPanel(props: { panel: PanelInput; slug: string; root: string; observado: Accessor<Observado | undefined>; onSelect: (slug: string) => void }) {
   const context = usePlugin()
   const colors = palette(context.theme)
 
@@ -531,6 +542,9 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; onSel
           agent,
           matrixPath: typeof options.matrixPath === "string" ? options.matrixPath : undefined,
           agentsDir: typeof options.agentsDir === "string" ? options.agentsDir : undefined,
+          // final r1 m-1: the shared startup observation — real coordinator
+          // signal when observable; unmapped roles never warn per launch.
+          observado: props.observado(),
         })
       } catch (cause) {
         context.ui.toast.show({ message: `preflight failed: ${cause instanceof Error ? cause.message : String(cause)}` })
@@ -794,19 +808,23 @@ function FooterStatus() {
  * `unknown` rather than staying silent — silence would be indistinguishable
  * from "verified and clean", which is the failure class this closes.
  */
-function ReconcileChip() {
+function ReconcileChip(props: { observado: Accessor<Observado | undefined> }) {
   const colors = palette(usePlugin().theme)
   const [chip, setChip] = createSignal<ReturnType<typeof chipFrom>>()
-  const refresh = async () => {
+  // The shared startup observation (final r1 m-1): the chip keeps the FULL
+  // unknown reporting — the narrowing to the launch dialog happens in
+  // describeReconcileWarnings, never here. Undefined (pending or failed)
+  // keeps the chip hidden, exactly as a failed refresh kept it before.
+  createEffect(() => {
+    const observado = props.observado()
+    if (observado === undefined) return
     try {
-      const matrix = readMatrix(defaultMatrixPath())
-      setChip(chipFrom(matrix, await observeRoles(matrix)))
+      setChip(chipFrom(readMatrix(defaultMatrixPath()), observado))
     } catch {
       // A footer badge must never surface an error into the UI.
       setChip(undefined)
     }
-  }
-  void refresh()
+  })
   return (
     <Show when={chip()}>
       {(value) => (
@@ -824,6 +842,23 @@ export default Plugin.define({
   setup(context) {
     const [selection, setSelection] = createSignal<{ slug: string; root: string }>({ slug: "", root: "" })
 
+    // Contract #1, final r1 m-1: ONE startup observation, shared by the footer
+    // chip and the launch dialog. The panel observed the coordinator at
+    // startup; the dialog must carry that real signal instead of reporting
+    // every role "not observed" on every launch. Structurally-unmapped roles
+    // stay out of the per-launch warnings — the startup surfaces keep
+    // reporting them in full.
+    const observation = createSignal<Observado | undefined>(undefined)
+    void (async () => {
+      try {
+        const matrix = readMatrix(defaultMatrixPath())
+        setObservation(await observeRoles(matrix, { timeoutMs: reconcileTimeoutMs(context.options) }))
+      } catch {
+        // Best-effort by construction: the chip and the dialog degrade to
+        // unknown, never to a false pass.
+      }
+    })()
+
     context.ui.slot({
       append: "session.panel",
       render: (panel) => (
@@ -832,6 +867,7 @@ export default Plugin.define({
             panel={panel}
             slug={selection().slug}
             root={selection().root}
+            observado={observation}
             onSelect={(slug) => setSelection({ slug, root: selection().root })}
           />
         </Show>
@@ -845,7 +881,7 @@ export default Plugin.define({
 
     context.ui.slot({
       append: "home.footer.status",
-      render: () => <ReconcileChip />,
+      render: () => <ReconcileChip observado={observation} />,
     })
 
     context.keymap.layer(() => ({

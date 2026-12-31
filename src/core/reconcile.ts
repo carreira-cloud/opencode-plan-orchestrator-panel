@@ -64,8 +64,14 @@ export interface ReconcileReport {
   readonly unknowns: readonly ReconcileUnknown[]
 }
 
-/** Roles the panel cannot map to any session; only the coordinator is addressable. */
-const ROLE_NOT_MAPPED = "no session maps to this role from the panel"
+/**
+ * Roles the panel cannot map to any session; only the coordinator is
+ * addressable. Exported because the reason is the marker that separates
+ * never-observable (structural — true of every launch) from merely-unobserved
+ * (this time): the startup surfaces keep reporting it, the per-launch
+ * warnings drop it (final r1 m-1).
+ */
+export const ROLE_NOT_MAPPED = "no session maps to this role from the panel"
 const DEFAULT_TIMEOUT_MS = 2000
 
 /** The models a matrix row declares: one id, a list of ids, or nothing usable. */
@@ -134,7 +140,7 @@ export function formatReconcileLine(report: ReconcileReport): string {
   for (const finding of report.findings) {
     parts.push(`drift ${finding.role}: declared ${finding.declared.join(" | ")}, observed ${finding.observed}`)
   }
-  for (const [reason, list] of unknownsByReason(report)) {
+  for (const [reason, list] of unknownsByReason(report.unknowns)) {
     parts.push(`unknown ${list.join("/")}: ${reason}`)
   }
   if (parts.length === 0) parts.push(`ok: ${report.roles.length} role(s) match`)
@@ -144,20 +150,28 @@ export function formatReconcileLine(report: ReconcileReport): string {
 /**
  * The reconcile result as preflight warnings — shown, never blocking.
  *
- * One warning per drift; the unknowns collapse into one line per distinct
- * reason so a blind launch says so once, not once per role.
+ * One warning per drift; the remaining unknowns collapse into ONE aggregated
+ * line so a blind launch says so once, not once per role. Structurally-
+ * unmapped roles (final r1 m-1: `ROLE_NOT_MAPPED` — true of every launch)
+ * never warn per launch: the startup surfaces (log line, chip) keep reporting
+ * them in full, and a permanent per-launch warning is unsignalable noise in a
+ * harness whose purpose is honest signalling. Never a false pass: everything
+ * still unknown is reported, once, with its reason.
  */
 export function describeReconcileWarnings(report: ReconcileReport): string[] {
   const warnings = report.findings.map((finding) => `reconcile: ${finding.message}`)
-  for (const [reason, list] of unknownsByReason(report)) {
-    warnings.push(`reconcile: not observable — ${list.join(", ")} (${reason})`)
+  const unknown = report.unknowns.filter((entry) => entry.reason !== ROLE_NOT_MAPPED)
+  const groups = unknownsByReason(unknown)
+  if (groups.size > 0) {
+    const parts = [...groups].map(([reason, roles]) => `${roles.join(", ")} (${reason})`)
+    warnings.push(`reconcile: not observable — ${parts.join("; ")}`)
   }
   return warnings
 }
 
-function unknownsByReason(report: ReconcileReport): Map<string, string[]> {
+function unknownsByReason(unknowns: readonly ReconcileUnknown[]): Map<string, string[]> {
   const byReason = new Map<string, string[]>()
-  for (const entry of report.unknowns) {
+  for (const entry of unknowns) {
     const list = byReason.get(entry.reason) ?? []
     list.push(entry.role)
     byReason.set(entry.reason, list)

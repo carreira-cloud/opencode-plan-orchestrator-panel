@@ -23,6 +23,7 @@ import {
   observeRoles,
   reconcile,
   reconcileChip,
+  ROLE_NOT_MAPPED,
 } from "../src/core/reconcile.ts"
 import { preflight } from "../src/core/launch.ts"
 import { startPlanServer, type PlanServer } from "../src/core/http.ts"
@@ -224,6 +225,19 @@ describe("observeRoles (best-effort observation)", () => {
       expect(entry?.reason ?? "").not.toContain("s3cret-never-log")
     }
   })
+  test("honours timeoutMs against a slow session API (final r1 m-2)", async () => {
+    const { dir, agentsDir } = await workspace()
+    // A server that accepts and never answers: only the budget decides.
+    const { port } = await listen(() => {})
+    const servicePath = await serviceFile(dir, `http://127.0.0.1:${port}`)
+    const started = performance.now()
+    const observation = await observeRoles(MATRIX, { servicePath, agentsDir, timeoutMs: 60 })
+    const elapsed = performance.now() - started
+    expect(observation["coordinator"]?.model).toBeUndefined()
+    expect(observation["coordinator"]?.reason).toContain("unreachable")
+    // The default budget is 2000 ms; the injected one must cut it short.
+    expect(elapsed).toBeLessThan(1500)
+  })
   test("observes the coordinator model from the session API, read-only", async () => {
     const { dir, agentsDir } = await workspace()
     const api = await sessionApi([
@@ -354,6 +368,87 @@ describe("startup surfaces", () => {
   })
 })
 
+describe("launch dialog warnings (final r1 m-1)", () => {
+  // The dialog is the per-launch surface: it carries the REAL coordinator
+  // signal and never the permanent «not observable» noise of the roles no
+  // session maps to. Those keep their full reporting on the startup surfaces
+  // (log line + chip), which is where «at startup» lives.
+  const workspace = async (): Promise<{
+    matrixPath: string
+    agentsDir: string
+    service: (url: string) => Promise<string>
+  }> => {
+    const dir = await mkdtemp(join(tmpdir(), "pop-dialog-"))
+    const matrixPath = join(dir, "matrix.json")
+    const agentsDir = join(dir, "agents")
+    await mkdir(agentsDir, { recursive: true })
+    await writeFile(join(agentsDir, "orchestrator.md"), "---\nname: Plan Orchestrator\nmode: primary\n---\n\n# body\n", "utf8")
+    await writeFile(matrixPath, JSON.stringify(MATRIX), "utf8")
+    const service = async (url: string): Promise<string> => {
+      const path = join(dir, "service.json")
+      await writeFile(path, JSON.stringify({ url, password: "s3cret-never-log" }), "utf8")
+      return path
+    }
+    return { matrixPath, agentsDir, service }
+  }
+  const reconcileWarnings = (check: { warnings: readonly string[] }): string[] =>
+    check.warnings.filter((warning) => warning.startsWith("reconcile:"))
+
+  test("preflight WITH observation carries the coordinator drift, never «not observed»", async () => {
+    const { matrixPath, agentsDir, service } = await workspace()
+    // The recorded failure, observed for real: the session runs the build
+    // model while the matrix row declares another.
+    const api = await sessionApi([
+      { id: "ses_root", agent: "Plan Orchestrator", model: { providerID: "local_llm", id: "qwen4-35b-a3b-ud-q4_k_m" } },
+    ])
+    const observation = await observeRoles(MATRIX, { servicePath: await service(`http://127.0.0.1:${api.port}`), agentsDir })
+    const plan = snapshotFromMarkdown("demo", PLAN_MARKDOWN)
+    const check = await preflight(plan, undefined, { matrixPath, agentsDir, observado: observation })
+    const warnings = reconcileWarnings(check)
+    expect(check.ok).toBe(true) // still non-blocking: the launch decision is untouched
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("coordinator")
+    expect(warnings[0]).toContain(COORDINATOR_MODEL)
+    expect(warnings[0]).toContain(BUILD_MODEL)
+    // The old noise: every role reported «not observed» on every launch.
+    expect(check.warnings.join(" ")).not.toContain("not observed")
+  })
+  test("structurally-unmapped roles produce no per-launch warning", async () => {
+    const { matrixPath, agentsDir, service } = await workspace()
+    // Coordinator observed and matching: the only reconcile signal left would
+    // be the four roles no session maps to — permanent, unsignalable noise.
+    const api = await sessionApi([
+      { id: "ses_root", agent: "Plan Orchestrator", model: { providerID: "local_llm", id: "gemma-4-26b-a4b" } },
+    ])
+    const observation = await observeRoles(MATRIX, { servicePath: await service(`http://127.0.0.1:${api.port}`), agentsDir })
+    expect(observation["build"]?.reason).toBe(ROLE_NOT_MAPPED) // the observation really carries them
+    const plan = snapshotFromMarkdown("demo", PLAN_MARKDOWN)
+    const check = await preflight(plan, undefined, { matrixPath, agentsDir, observado: observation })
+    expect(reconcileWarnings(check)).toHaveLength(0)
+    // ...while the startup surfaces KEEP the full unknown reporting.
+    const report = reconcile(MATRIX, observation)
+    expect(formatReconcileLine(report)).toContain(ROLE_NOT_MAPPED)
+    expect(reconcileChip(report)?.tone).toBe("warn")
+  })
+  test("a wholly-failed observation still yields ONE aggregated honest unknown line", async () => {
+    const { matrixPath, agentsDir, service } = await workspace()
+    const observation = await observeRoles(MATRIX, { servicePath: await service("http://127.0.0.1:1"), agentsDir })
+    const plan = snapshotFromMarkdown("demo", PLAN_MARKDOWN)
+    const check = await preflight(plan, undefined, { matrixPath, agentsDir, observado: observation })
+    const warnings = reconcileWarnings(check)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("coordinator")
+    expect(warnings[0]).toContain("unreachable")
+    // The unmapped roles are not listed per launch — not once each, not aggregated.
+    expect(warnings[0]).not.toContain("build")
+    // And with NO observation at all, the blind launch says so once.
+    const blind = await preflight(plan, undefined, { matrixPath, agentsDir })
+    const blindWarnings = reconcileWarnings(blind)
+    expect(blindWarnings).toHaveLength(1)
+    expect(blindWarnings[0]).toContain("not observed")
+  })
+})
+
 describe("chip and wiring", () => {
   test("the chip names the drifting role and stays loud", () => {
     const chip = reconcileChip(reconcile(MATRIX, { coordinator: { model: BUILD_MODEL } }))
@@ -409,6 +504,23 @@ describe("chip and wiring", () => {
     // r1 m-1: pin the call shape, not just the symbol — deleting the
     // setChip(chipFrom(...)) call fails here.
     expect(source).toContain("setChip(chipFrom(")
-    expect(source).toContain("<ReconcileChip />")
+    // final r1 m-1: the chip renders the SHARED startup observation — one
+    // observation per start feeds chip and dialog; rewiring it away fails here.
+    expect(source).toContain("<ReconcileChip observado={observation} />")
+  })
+  test("the launch dialog carries the shared observation and the timeout (final r1)", async () => {
+    const source = await sourceOf("src/tui.tsx")
+    // m-1: preflight without the observation regresses every dialog to
+    // «not observed» noise; deleting the pass fails here.
+    expect(source).toContain("observado: props.observado()")
+    // m-2: the observation budget is threaded from the plugin options.
+    expect(source).toContain("observeRoles(matrix, { timeoutMs: reconcileTimeoutMs(context.options) })")
+  })
+  test("the reconcile timeout is threaded through both consumers (final r1 m-2)", async () => {
+    const http = await sourceOf("src/core/http.ts")
+    expect(http).toContain("observeRoles(matrix, { timeoutMs: options.reconcileTimeoutMs })")
+    const entry = await sourceOf("src/index.ts")
+    expect(entry).toContain("raw.reconcileTimeoutMs")
+    expect(entry).toContain("reconcileTimeoutMs: options.reconcileTimeoutMs")
   })
 })
