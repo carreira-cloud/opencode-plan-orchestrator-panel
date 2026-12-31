@@ -271,6 +271,32 @@ instead of a native panel.
 Every interpolated value is escaped (`escapeHtml`): plan titles and goals are
 written by agents, and a ledger must not be able to inject markup into this page.
 
+## Two topologies
+
+The web path imports nothing from `@opencode/plugin`, so the same code can run
+inside the plugin or as its own process.
+
+**A. In-plugin listener (default).** `src/index.ts` starts it when OpenCode loads
+the plugin. Nothing extra to supervise, but it dies with the OpenCode service.
+
+**B. Sidecar.** A separate process, same code, own port — survives an OpenCode
+restart and can run on another host:
+
+```sh
+bun bin/serve.ts --root ~/Projects --port 9464
+bun bin/serve.ts --help
+```
+
+Both bind `127.0.0.1:9464` by default, so **run one or the other, or give the
+sidecar `--port`**. A second listener fails with a message that says exactly that.
+
+| | A (in-plugin) | B (sidecar) |
+| --- | --- | --- |
+| Survives OpenCode restart | no | yes |
+| Extra process to supervise | no | yes (systemd/docker/…) |
+| Shares the plugin's memory cache | yes | no |
+| Can serve a different machine | no | yes (bind `0.0.0.0` + your own network controls) |
+
 ## Audit (read-only)
 
 The plugin also checks whether the plan followed its own protocol. It computes the
