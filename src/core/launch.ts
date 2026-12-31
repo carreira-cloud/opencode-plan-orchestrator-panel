@@ -39,20 +39,27 @@ export interface Preflight {
 
 const BUILD_FLOOR = 2
 
-function defaultMatrixPath(): string {
+// Exported for the agreement check (core/agreement.ts): it must resolve the
+// matrix through the SAME path the preflight reads, or the two drift apart —
+// the failure HARNESS.md records ("the panel's README example fed `~` to
+// `readFileSync` unexpanded"). Behaviour is unchanged; only visibility is.
+export function defaultMatrixPath(): string {
   return join(homedir(), ".config", "opencode", "orchestrator-matrix.json")
 }
 
-function defaultAgentsDir(): string {
+// Exported for the agreement check, for the same reason as defaultMatrixPath.
+export function defaultAgentsDir(): string {
   return join(homedir(), ".config", "opencode", "agents")
 }
 
-interface Matrix {
+export interface Matrix {
   readonly models?: Record<string, unknown>
   readonly singleSlot?: readonly string[]
 }
 
-function readMatrix(path: string): Matrix | undefined {
+// Exported for the agreement check: same parse, same unreadable-matrix
+// semantics (`undefined`), so both sides see the matrix identically.
+export function readMatrix(path: string): Matrix | undefined {
   try {
     return JSON.parse(readFileSync(path, "utf8")) as Matrix
   } catch {
