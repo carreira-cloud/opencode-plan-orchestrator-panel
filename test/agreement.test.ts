@@ -213,6 +213,17 @@ describe("agent roles (i)", () => {
     expect(report.findings.some((entry) => entry.check === "build-agreement" && entry.message.includes("not readable"))).toBe(true)
     expect(report.roles).toEqual([])
   })
+
+  test("flags a readable agent file that names no roles", async () => {
+    const fixture = await makeFixture()
+    // r1 m-4: zero named roles used to pass check (i) vacuously.
+    const noRolesAgent = ["# orchestrator", "", "The matrix lives in `" + fixture.matrixPath + "`.", "", "No role table in this variant.", ""].join("\n")
+    await writeFile(fixture.agentFile, noRolesAgent, "utf8")
+    const report = await checkAgreement(fixture.options)
+    expect(report.ok).toBe(false)
+    expect(report.roles).toEqual([])
+    expect(report.findings.some((entry) => entry.check === "agent-roles" && entry.message.includes("names no roles"))).toBe(true)
+  })
 })
 
 describe("build agreement (ii)", () => {
@@ -296,6 +307,18 @@ describe("ledger parse (iii)", () => {
     expect(report.slugs).toEqual([])
     expect(report.notes.some((note) => note.includes("nope"))).toBe(true)
   })
+
+  test("a non-default orchestration dir name is reported, not audited from a mixed tree", async () => {
+    const fixture = await makeFixture()
+    // r1 m-1: the conventional sibling tree holds real plans; the requested
+    // dir holds none. Enumerating <parent>/.orchestration while reading the
+    // requested dir would attribute the conventional tree's slugs here.
+    const weirdDir = join(fixture.dir, "projects", "plan-archive")
+    await mkdir(weirdDir, { recursive: true })
+    const report = await checkAgreement({ ...fixture.options, orchestrationDir: weirdDir })
+    expect(report.findings.some((entry) => entry.check === "ledger-parse" && entry.message.includes("not named .orchestration"))).toBe(true)
+    expect(report.slugs).toEqual([])
+  })
 })
 
 describe("plugin ids (iv)", () => {
@@ -377,6 +400,40 @@ describe("plugin ids (iv)", () => {
     expect(report.ok).toBe(false)
     expect(report.findings.some((entry) => entry.check === "plugin-ids" && entry.message.includes("not readable"))).toBe(true)
   })
+
+  test("attributes a cached git install to the requested repo, not the first git-looking dep", async () => {
+    const fixture = await makeFixture()
+    // r1 m-2: the install root lists a transitive git dep BEFORE its own entry.
+    await writeFile(
+      fixture.configPath,
+      JSON.stringify({ plugins: ["git+https://github.com/carreira-cloud/opencode-plan-orchestrator-panel.git"] }),
+      "utf8",
+    )
+    const tsDir = join(fixture.npmCacheDir, "git-opencode-plan-orchestrator-panel-deadbeef", "1700000000000")
+    await mkdir(tsDir, { recursive: true })
+    await writeFile(
+      join(tsDir, "package.json"),
+      JSON.stringify({
+        dependencies: {
+          "some-transitive-lib": "github:someone/some-transitive-lib",
+          "plan-orchestrator-panel": "github:carreira-cloud/opencode-plan-orchestrator-panel",
+        },
+      }),
+      "utf8",
+    )
+    // A local checkout of the same package makes the correct attribution
+    // observable: only the right package name resolves to a duplicate.
+    await mkdir(join(fixture.discoveryDir, "plan-orchestrator-panel"), { recursive: true })
+    await writeFile(
+      join(fixture.discoveryDir, "plan-orchestrator-panel", "package.json"),
+      JSON.stringify({ name: "plan-orchestrator-panel" }),
+      "utf8",
+    )
+    const report = await checkAgreement(fixture.options)
+    expect(report.ok).toBe(false)
+    const duplicate = report.plugins.duplicates.find((entry) => entry.id === "plan-orchestrator-panel")
+    expect(duplicate).toBeDefined()
+  })
 })
 
 describe("expandHome", () => {
@@ -410,6 +467,17 @@ describe("formatAgreementReport", () => {
     const fixture = await makeFixture()
     const text = formatAgreementReport(await checkAgreement(fixture.options))
     expect(text).toContain("OK")
+  })
+
+  test("separates unnamed roles from an unavailable input", async () => {
+    const fixture = await makeFixture()
+    // r1 m-4: the human line must not blame an unavailable file when the file
+    // was read and simply names no roles.
+    const noRolesAgent = ["# orchestrator", "", "The matrix lives in `" + fixture.matrixPath + "`.", "", "No role table in this variant.", ""].join("\n")
+    await writeFile(fixture.agentFile, noRolesAgent, "utf8")
+    const text = formatAgreementReport(await checkAgreement(fixture.options))
+    expect(text).toContain("names no roles")
+    expect(text).not.toContain("no roles could be read")
   })
 
   test("the report survives JSON serialisation", async () => {

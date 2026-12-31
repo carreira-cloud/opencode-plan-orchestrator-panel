@@ -229,14 +229,16 @@ function cachedPackageName(repo: string, npmCacheDir: string): string | undefine
       const dependencies = manifest?.dependencies
       if (dependencies === undefined || typeof dependencies !== "object") continue
       const specs = Object.entries(dependencies)
-      // The git dependency itself: a value that is a git reference. Without one,
-      // the first key is the only candidate an install root has.
-      const git = specs.find(
-        ([, value]) =>
-          typeof value === "string" &&
-          (value.startsWith("github:") || value.startsWith("git+") || value.startsWith("git://") || value.startsWith("git@")),
-      )
-      const chosen = git ?? specs[0]
+      // The install root's own entry: a git reference whose repository name
+      // equals the repo being resolved. A transitive dependency listed before
+      // the own entry would otherwise misattribute the package name; without a
+      // verifiable candidate the caller falls back to the repo name.
+      const chosen = specs.find(([, value]) => {
+        if (typeof value !== "string") return false
+        const looksGit =
+          value.startsWith("github:") || value.startsWith("git+") || value.startsWith("git://") || value.startsWith("git@")
+        return looksGit && repoNameOf(value) === repo
+      })
       if (chosen) return chosen[0]
     }
   }
@@ -386,11 +388,21 @@ export async function checkAgreement(options: AgreementOptions = {}): Promise<Ag
     const namedPath = namedMatrixPath(agentText)
     agentMatrixPath = namedPath === undefined ? undefined : expandHome(namedPath)
 
+    // A readable agent file that names no roles makes contract (i) pass
+    // vacuously; say so instead of reporting a clean check.
+    const named = namedRoles(agentText)
+    if (named.length === 0) {
+      findings.push({
+        check: "agent-roles",
+        message: `agent file is readable but names no roles (no backticked \`models.*\` reference in ${agentFile})`,
+      })
+    }
+
     if (matrix === undefined) {
       findings.push({ check: "agent-roles", message: `model matrix not readable: ${matrixPath}` })
       findings.push({ check: "build-agreement", message: `model matrix not readable: ${matrixPath}` })
     } else {
-      for (const role of namedRoles(agentText)) {
+      for (const role of named) {
         const found = matrix.models !== undefined && Object.hasOwn(matrix.models, role)
         roles.push({ role, found })
         if (!found) {
@@ -433,13 +445,17 @@ export async function checkAgreement(options: AgreementOptions = {}): Promise<Ag
   // (iii) every state.md under the orchestration root parses with zero warnings.
   const orchestrationDir = options.orchestrationDir ?? defaultOrchestrationDir()
   const slugs: SlugReport[] = []
+  // Enumeration reads the conventional `<parent>/.orchestration` tree (the
+  // enumerator hard-codes the directory name), so a non-default name cannot be
+  // audited: enumerating the conventional tree while reading the requested one
+  // mixes two trees and misattributes per-slug statuses. The guard reports it;
+  // the slug loop stays off.
   if (basename(orchestrationDir) !== ".orchestration") {
     findings.push({
       check: "ledger-parse",
       message: `orchestration dir "${orchestrationDir}" is not named .orchestration — the audit would read the wrong tree`,
     })
-  }
-  if (!existsSync(orchestrationDir)) {
+  } else if (!existsSync(orchestrationDir)) {
     notes.push(`orchestration root absent: ${orchestrationDir} — nothing to audit`)
   } else {
     // The panel's own enumeration: helper directories (no state.md, no PLAN.md)
@@ -527,7 +543,14 @@ export function formatAgreementReport(report: AgreementReport): string {
 
   const missingRoles = report.roles.filter((role) => !role.found)
   if (report.roles.length === 0) {
-    lines.push(`  ${pad("agent-roles")}no roles could be read (agent file or matrix unavailable)`)
+    // Separate "could not read the input" from "read it and it names nothing":
+    // the latter is a finding, not an unavailable input.
+    const namesNoRoles = report.findings.some(
+      (finding) => finding.check === "agent-roles" && finding.message.includes("names no roles"),
+    )
+    lines.push(
+      `  ${pad("agent-roles")}${namesNoRoles ? "agent file readable but names no roles (see findings)" : "no roles could be read (agent file or matrix unavailable)"}`,
+    )
   } else if (missingRoles.length === 0) {
     lines.push(`  ${pad("agent-roles")}${report.roles.length} role(s) named by the agent, all declared in the matrix`)
   } else {
