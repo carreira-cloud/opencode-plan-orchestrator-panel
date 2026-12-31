@@ -42,13 +42,23 @@ plan-orchestrator-panel/
 
 ## Install
 
-The plugin is a package directory inside a discovered `plugins/` folder, so it
-needs no `opencode.json` entry beyond optional configuration:
+Published at `github.com/carreira-cloud/opencode-plan-orchestrator-panel` (MIT).
+
+Install from git, so every machine runs the same build:
+
+```sh
+opencode plugin add git+https://github.com/carreira-cloud/opencode-plan-orchestrator-panel.git
+```
+
+or point at a checkout (what this machine does, for development):
 
 ```
 ~/.config/opencode/plugins/plan-orchestrator-panel/   # global, all projects
 <repo>/.opencode/plugins/plan-orchestrator-panel/     # project only
 ```
+
+Note that these two are different sources of truth: with the git spec, edits in
+the local directory are ignored in favour of the cached clone. Choose one.
 
 OpenCode picks up direct files and immediate package directories from both
 locations. Saving a file in the directory hot-reloads the plugin (allow a few
