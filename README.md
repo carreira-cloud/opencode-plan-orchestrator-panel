@@ -157,6 +157,7 @@ Every such assumption lands in the panel as a parse warning and in
 | `GET /plan/<slug>` | JSON snapshot (tasks with acceptance criteria and builder fields, budget, rounds, escalations, warnings) |
 | `GET /plan/<slug>/tasks` | JSON task array |
 | `GET /healthz` | `ok` — for liveness probes |
+| `GET /version` | JSON build identity: package version, git commit, dirty flag, latest reachable tag, listener kind, `.orchestration` root |
 
 ## Resume and launch
 

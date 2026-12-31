@@ -7,9 +7,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 import { startPlanServer, type PlanServer } from "../src/core/http.ts"
 
 const state = (extra: string, status = "pending") =>
@@ -136,5 +139,70 @@ describe("drift wiring", () => {
     await get("/plan/demo/audit")
     const body = (await (await get("/plan/demo/history")).json()) as { history: unknown[] }
     expect(body.history).toHaveLength(1)
+  })
+})
+
+
+/**
+ * The repository the panel code lives in — the build `/version` has to name.
+ *
+ * Expected values are recomputed here with git and read from package.json,
+ * independently of the route, so the test pins the behaviour, not a copy of
+ * the route's own answer.
+ */
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
+const run = promisify(execFile)
+
+const gitOutput = async (...args: string[]): Promise<string> => {
+  const { stdout } = await run("git", ["-C", repoRoot, ...args])
+  return stdout.trim()
+}
+
+describe("version", () => {
+  test("/version names the running build", async () => {
+    const body = (await (await get("/version")).json()) as {
+      name: string | null
+      version: string | null
+      commit: string | null
+      dirty: boolean | null
+      tag: string | null
+      listener: string
+      root: string
+    }
+
+    const pkg = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8")) as {
+      name?: string
+      version?: string
+    }
+    expect(body.name).toBe(pkg.name ?? null)
+    expect(body.version).toBe(pkg.version ?? null)
+    expect(body.commit).toBe(await gitOutput("rev-parse", "HEAD"))
+    expect(body.dirty).toBe((await gitOutput("status", "--porcelain")).length > 0)
+    try {
+      expect(body.tag).toBe(await gitOutput("describe", "--tags", "--abbrev=0"))
+    } catch {
+      // no reachable tag: the route must say so with null, not a fallback sha
+      expect(body.tag).toBeNull()
+    }
+
+    expect(body.listener).toBe("plugin")
+    expect(body.root).toBe(root)
+  })
+
+  test("the sidecar entry point names itself as a sidecar", async () => {
+    const sidecar = await startPlanServer({ root, port: 0, listener: "sidecar" })
+    try {
+      const body = (await (await fetch(`${sidecar.url}/version`)).json()) as { listener: string }
+      expect(body.listener).toBe("sidecar")
+    } finally {
+      await sidecar.close()
+    }
+  })
+
+  test("both endpoint lists advertise /version", async () => {
+    const index = (await (await get("/plans")).json()) as { endpoints: string[] }
+    expect(index.endpoints).toContain("/version")
+    const notFound = (await (await get("/no-such-route")).json()) as { endpoints: string[] }
+    expect(notFound.endpoints).toContain("/version")
   })
 })

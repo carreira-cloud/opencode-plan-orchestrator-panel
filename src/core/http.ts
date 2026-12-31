@@ -16,10 +16,13 @@ import { loadPlans, resolveOrchestrationRoot, type PlanSnapshot } from "./state.
 import { renderMetrics } from "./metrics.ts"
 import { renderPlansPage } from "./web.ts"
 import { auditPlan } from "./audit.ts"
-import { resolveProbes } from "./probes.ts"
+import { describeBuild, resolveProbes } from "./probes.ts"
 import type { ResolvedProbes } from "./audit.ts"
 import { appendSnapshot, diffFindings, readHistory, toSnapshot } from "./history.ts"
 import { LEDGER_RULES, METRIC_RULES, RULES } from "./rules/index.ts"
+
+/** How the listener was started; `/version` names it. */
+export type ListenerKind = "plugin" | "sidecar"
 
 export interface PlanServerOptions {
   /** Candidate directories to resolve `.orchestration/` from, in priority order. Defaults to `process.cwd()`. */
@@ -32,6 +35,8 @@ export interface PlanServerOptions {
   readonly host?: string
   /** How long a parsed snapshot stays fresh, in milliseconds. Defaults to 1000. */
   readonly cacheMs?: number
+  /** Which entry point started the listener, named by `/version`. Defaults to `"plugin"`. */
+  readonly listener?: ListenerKind
 }
 
 export interface PlanServer {
@@ -47,6 +52,27 @@ interface CacheEntry {
 }
 
 const CACHE_MS = 1000
+
+/**
+ * The identity of the package this build runs from, read once per process.
+ *
+ * A copied or cached install may not carry `package.json`; the identity then
+ * degrades to `null` instead of failing the route.
+ */
+const packageIdentity: Promise<{ name: string | null; version: string | null }> = (async () => {
+  try {
+    const { readFile } = await import("node:fs/promises")
+    // src/core/ sits two levels below the package root, in every install shape.
+    const raw = await readFile(new URL("../../package.json", import.meta.url), "utf8")
+    const parsed = JSON.parse(raw) as { name?: unknown; version?: unknown }
+    return {
+      name: typeof parsed.name === "string" ? parsed.name : null,
+      version: typeof parsed.version === "string" ? parsed.version : null,
+    }
+  } catch {
+    return { name: null, version: null }
+  }
+})()
 
 /**
  * True when `state.md` did not change between two reads.
@@ -94,6 +120,7 @@ function sendText(response: ServerResponse, status: number, body: string, conten
 export function createHandler(options: PlanServerOptions = {}): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
   const starts = options.starts && options.starts.length > 0 ? options.starts : [process.cwd()]
   const cacheMs = options.cacheMs ?? CACHE_MS
+  const listenerKind = options.listener ?? "plugin"
   let cache: CacheEntry | undefined
   let sticky: string | undefined
 
@@ -155,7 +182,7 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
         sendJson(response, 200, {
           root,
           count: plans.length,
-          endpoints: ["/metrics", "/audit", "/plans", "/plan/<slug>", "/plan/<slug>/tasks", "/plan/<slug>/audit", "/plan/<slug>/history", "/healthz"],
+          endpoints: ["/metrics", "/audit", "/plans", "/plan/<slug>", "/plan/<slug>/tasks", "/plan/<slug>/audit", "/plan/<slug>/history", "/healthz", "/version"],
           plans: plans.map((plan) => ({
             slug: plan.slug,
             title: plan.title,
@@ -165,6 +192,23 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
             openEscalations: plan.escalations.length,
             updatedAt: plan.updatedAt > 0 ? new Date(plan.updatedAt).toISOString() : undefined,
           })),
+        })
+        return
+      }
+
+      if (path === "/version") {
+        // Names the build that is actually running: package identity, the git
+        // facts of the module's repository, how the listener was started, and
+        // the .orchestration root the other routes serve.
+        const [identity, build] = await Promise.all([packageIdentity, describeBuild()])
+        sendJson(response, 200, {
+          name: identity.name,
+          version: identity.version,
+          commit: build.commit,
+          dirty: build.dirty,
+          tag: build.tag,
+          listener: listenerKind,
+          root,
         })
         return
       }
@@ -238,7 +282,7 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
         return
       }
 
-      sendJson(response, 404, { error: "not found", endpoints: ["/metrics", "/audit", "/plans", "/plan/<slug>", "/plan/<slug>/tasks", "/plan/<slug>/audit", "/plan/<slug>/history", "/healthz"] })
+      sendJson(response, 404, { error: "not found", endpoints: ["/metrics", "/audit", "/plans", "/plan/<slug>", "/plan/<slug>/tasks", "/plan/<slug>/audit", "/plan/<slug>/history", "/healthz", "/version"] })
     } catch (error) {
       sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
     }

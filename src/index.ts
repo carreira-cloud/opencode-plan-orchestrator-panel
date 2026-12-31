@@ -72,7 +72,7 @@ export default Plugin.define({
 
     let server: PlanServer | undefined
     try {
-      server = await startPlanServer({ starts, port: options.port, host: options.host })
+      server = await startPlanServer({ starts, port: options.port, host: options.host, listener: "plugin" })
     } catch (error) {
       // A busy port must never break the host: the panel stays usable without metrics.
       const message = error instanceof Error ? error.message : String(error)

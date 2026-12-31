@@ -246,3 +246,51 @@ export async function resolveProbes(plan: PlanSnapshot, options: ProbeOptions): 
     file: (path) => files.get(path) ?? { exists: false, checked: false },
   }
 }
+
+/** Facts that identify the build this process is running. */
+export interface BuildFacts {
+  readonly commit: string | null
+  readonly dirty: boolean | null
+  readonly tag: string | null
+}
+
+const BUILD_CACHE_MS = 60_000
+let buildCache: { at: number; facts: BuildFacts } | undefined
+
+/**
+ * Identifies the build this process runs: the HEAD commit, the dirty flag and
+ * the latest reachable tag of the repository the module lives in.
+ *
+ * The panel runs from a checkout (sidecar, development) or from a cached
+ * clone; when that directory is not a git repository the facts degrade to
+ * `null` instead of guessing from some parent directory.
+ *
+ * Memoised like every other probe: `/version` is a diagnostic, and the usual
+ * trigger to look at it — a restart — starts a fresh process anyway.
+ */
+export async function describeBuild(): Promise<BuildFacts> {
+  if (buildCache && Date.now() - buildCache.at < BUILD_CACHE_MS) return buildCache.facts
+
+  // src/core/ sits two levels below the repository root, in every install shape.
+  // `import.meta.dir` rather than `node:url`: bun build's default (browser)
+  // target has no `fileURLToPath` polyfill, and this repo is bun-only anyway.
+  const repo = join(import.meta.dir, "..", "..")
+  const git = async (args: string[]): Promise<string> => {
+    const { stdout } = await run("git", ["-C", repo, ...args], { timeout: GIT_TIMEOUT_MS })
+    return stdout.trim()
+  }
+
+  const [commit, porcelain, tag] = await Promise.all([
+    git(["rev-parse", "HEAD"]).catch(() => ""),
+    git(["status", "--porcelain"]).catch(() => null),
+    git(["describe", "--tags", "--abbrev=0"]).catch(() => ""),
+  ])
+
+  const facts: BuildFacts = {
+    commit: commit || null,
+    dirty: porcelain === null ? null : porcelain.length > 0,
+    tag: tag || null,
+  }
+  buildCache = { at: Date.now(), facts }
+  return facts
+}

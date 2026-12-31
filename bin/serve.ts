@@ -40,7 +40,7 @@ const candidates = [declared, process.cwd()].filter((value): value is string => 
 const root = declared ?? (await resolveOrchestrationRoot(candidates))
 
 try {
-  const server = await startPlanServer({ root, host, port })
+  const server = await startPlanServer({ root, host, port, listener: "sidecar" })
   const plans = await loadPlans(root)
   console.log(`[sidecar] ${plans.length} plan(s) · ${server.url}/ · metrics ${server.url}/metrics`)
 
