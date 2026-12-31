@@ -188,10 +188,38 @@ $XDG_STATE_HOME/opencode/plan-orchestrator-panel/intents/<slug>.json
 | `subagent runs` remaining readable and `>= 2` | **blocker** — the protocol's escalation floor |
 | open escalation recorded | **warning** — confirming the launch *is* the decision |
 | model on a `singleSlot` provider | **warning** — a concurrent run swaps models |
+| matrix↔session reconcile drift or gap | **warning** — non-blocking; the launch decision stays with the operator |
 
 Measured on the 29 plans in this repo: **6 launchable**, 10 have a ledger and work
 to do, 4 of those are blocked only by an unreadable budget row, and the rest have no
 ledger or nothing left.
+
+### Reconcile (matrix ↔ session)
+The harness's contract #1 — what the matrix declares for each role versus what the
+running session actually uses — had no verifier, and the drift it was meant to catch
+already happened: the live coordinator session ran the build model while the matrix's
+`coordinator` row declared another (assessment 2026-12-31, alavanca 3). Reconcile runs
+at startup and on every preflight:
+
+- **divergence** → a finding naming role, declared and observed;
+- **not observable** → `unknown` with a reason. Never a false pass: an unobserved role
+  is `unknown`, and the report is only `ok` when every declared role was observed and
+  matched.
+
+Observation is best-effort and read-only (invariant 2). The default source reads the
+OpenCode service file (`$XDG_STATE_HOME/opencode/service.json`) and queries the session
+API (`GET /api/session`) for the root session running the orchestrator agent; when that
+file is absent or the API unreachable, every role degrades to `unknown` with the reason
+rather than guessing. Only the coordinator role maps to a session — the other roles
+report `no session maps to this role from the panel`.
+
+Surfaces: one startup log line (`[plan-orchestrator-panel] reconcile: …`, from
+`startPlanServer`, so both the plugin and the sidecar emit it), the preflight warnings
+above, and a TUI footer chip. The chip is verified by tests; its **live in-plugin
+rendering is a documented gap** — it cannot be observed without killing the running
+OpenCode session, exactly as the sidecar `/version` route was verified live via the
+sidecar and not in-plugin. Set `"reconcile": false` in the plugin options to skip the
+startup line.
 
 ### Options
 

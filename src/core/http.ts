@@ -17,6 +17,8 @@ import { renderMetrics } from "./metrics.ts"
 import { renderPlansPage } from "./web.ts"
 import { auditPlan } from "./audit.ts"
 import { describeBuild, resolveProbes } from "./probes.ts"
+import { defaultMatrixPath, readMatrix, type Matrix } from "./launch.ts"
+import { formatReconcileLine, observeRoles, reconcile, type Observado } from "./reconcile.ts"
 import type { ResolvedProbes } from "./audit.ts"
 import { appendSnapshot, diffFindings, readHistory, toSnapshot } from "./history.ts"
 import { LEDGER_RULES, METRIC_RULES, RULES } from "./rules/index.ts"
@@ -37,6 +39,12 @@ export interface PlanServerOptions {
   readonly cacheMs?: number
   /** Which entry point started the listener, named by `/version`. Defaults to `"plugin"`. */
   readonly listener?: ListenerKind
+  /** Set false to skip the startup matrix↔session reconcile line. Defaults to true. */
+  readonly reconcile?: boolean
+  /** Model matrix for the reconcile; defaults to the installation's file. */
+  readonly matrixPath?: string
+  /** Observation source for the reconcile; defaults to best-effort session observation. */
+  readonly observe?: (matrix: Matrix | undefined) => Promise<Observado>
 }
 
 export interface PlanServer {
@@ -327,6 +335,20 @@ export async function startPlanServer(options: PlanServerOptions = {}): Promise<
 
   const address = server.address()
   const boundPort = typeof address === "object" && address ? address.port : port
+
+  // Contract #1 (assessment 2026-12-31, alavanca 3): say at startup what the
+  // matrix declares versus what is observable. Read-only, best-effort, and
+  // never fatal — a failed reconcile degrades to an unknown line, like the
+  // busy-port path above never breaks the host.
+  if (options.reconcile !== false) {
+    try {
+      const matrix = readMatrix(options.matrixPath ?? defaultMatrixPath())
+      const observado = options.observe ? await options.observe(matrix) : await observeRoles(matrix)
+      console.log(`[plan-orchestrator-panel] reconcile: ${formatReconcileLine(reconcile(matrix, observado))}`)
+    } catch (error) {
+      console.log(`[plan-orchestrator-panel] reconcile: unknown (${error instanceof Error ? error.message : String(error)})`)
+    }
+  }
 
   return {
     url: `http://${host}:${boundPort}`,

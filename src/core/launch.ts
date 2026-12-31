@@ -15,6 +15,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { PlanSnapshot, PlanTask } from "./state.ts"
+import { describeReconcileWarnings, reconcile, type Observado } from "./reconcile.ts"
 
 export interface LaunchOptions {
   /** Orchestrator model matrix; defaults to the installation's file. */
@@ -23,6 +24,12 @@ export interface LaunchOptions {
   readonly agentsDir?: string
   /** Agent to run; when omitted the CLI default is used. */
   readonly agent?: string
+  /**
+   * Session observation for the reconcile (harness contract #1). When absent,
+   * every role the matrix declares is reported unknown with a reason — the
+   * warnings are non-blocking either way.
+   */
+  readonly observado?: Observado
 }
 
 export interface Preflight {
@@ -133,6 +140,11 @@ export async function preflight(
   if (model && matrix?.singleSlot?.some((provider) => model.startsWith(`${provider}/`))) {
     warnings.push(`${model} lives on a single-slot provider: a second concurrent run will swap models`)
   }
+
+  // Contract #1 (assessment 2026-12-31, alavanca 3): what the matrix declares
+  // versus what is observable. Non-blocking by design: a drift or a gap is
+  // shown to the operator, but the launch decision stays theirs.
+  if (matrix) warnings.push(...describeReconcileWarnings(reconcile(matrix, options.observado)))
 
   const ok = blockers.length === 0
   if (!ok || !model) return { ok, blockers, warnings, model, agent }

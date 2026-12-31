@@ -27,7 +27,8 @@ import {
 import { auditPlan, type PlanAudit, type Severity } from "./core/audit.ts"
 import { METRIC_RULES, RULES } from "./core/rules/index.ts"
 import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./core/resume.ts"
-import { describeLaunch, preflight, resolvePlannotatorBinary } from "./core/launch.ts"
+import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
+import { observeRoles, reconcile, reconcileChip } from "./core/reconcile.ts"
 import { spawn } from "node:child_process"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
@@ -786,6 +787,36 @@ function FooterStatus() {
     </Show>
   )
 }
+/**
+ * Footer chip: the matrix↔session reconcile of this startup (contract #1).
+ *
+ * Observation is best-effort: when a role cannot be observed the chip says
+ * `unknown` rather than staying silent — silence would be indistinguishable
+ * from "verified and clean", which is the failure class this closes.
+ */
+function ReconcileChip() {
+  const colors = palette(usePlugin().theme)
+  const [chip, setChip] = createSignal<ReturnType<typeof reconcileChip>>()
+  const refresh = async () => {
+    try {
+      const matrix = readMatrix(defaultMatrixPath())
+      setChip(reconcileChip(reconcile(matrix, await observeRoles(matrix))))
+    } catch {
+      // A footer badge must never surface an error into the UI.
+      setChip(undefined)
+    }
+  }
+  void refresh()
+  return (
+    <Show when={chip()}>
+      {(value) => (
+        <text fg={value().tone === "err" ? colors.err : value().tone === "warn" ? colors.warn : colors.ok}>
+          {value().text}
+        </text>
+      )}
+    </Show>
+  )
+}
 
 export default Plugin.define({
   id: "plan-orchestrator-panel",
@@ -810,6 +841,11 @@ export default Plugin.define({
     context.ui.slot({
       append: "home.footer.status",
       render: () => <FooterStatus />,
+    })
+
+    context.ui.slot({
+      append: "home.footer.status",
+      render: () => <ReconcileChip />,
     })
 
     context.keymap.layer(() => ({

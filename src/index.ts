@@ -29,6 +29,8 @@ export interface PluginOptions {
   readonly directory?: string
   /** Set to false to keep the panel but skip the HTTP listener. */
   readonly metrics?: boolean
+  /** Set to false to skip the startup matrix↔session reconcile line. */
+  readonly reconcile?: boolean
 }
 
 function readOptions(raw: Record<string, unknown>): PluginOptions {
@@ -38,6 +40,7 @@ function readOptions(raw: Record<string, unknown>): PluginOptions {
     host: typeof raw.host === "string" && raw.host.length > 0 ? raw.host : undefined,
     directory: typeof raw.directory === "string" && raw.directory.length > 0 ? raw.directory : undefined,
     metrics: raw.metrics === false ? false : undefined,
+    reconcile: raw.reconcile === false ? false : undefined,
   }
 }
 
@@ -72,7 +75,7 @@ export default Plugin.define({
 
     let server: PlanServer | undefined
     try {
-      server = await startPlanServer({ starts, port: options.port, host: options.host, listener: "plugin" })
+      server = await startPlanServer({ starts, port: options.port, host: options.host, listener: "plugin", reconcile: options.reconcile })
     } catch (error) {
       // A busy port must never break the host: the panel stays usable without metrics.
       const message = error instanceof Error ? error.message : String(error)
