@@ -28,7 +28,7 @@ import { auditPlan, type PlanAudit, type Severity } from "./core/audit.ts"
 import { METRIC_RULES, RULES } from "./core/rules/index.ts"
 import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./core/resume.ts"
 import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
-import { observeRoles, reconcile, reconcileChip } from "./core/reconcile.ts"
+import { observeRoles, chipFrom } from "./core/reconcile.ts"
 import { spawn } from "node:child_process"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
@@ -796,11 +796,11 @@ function FooterStatus() {
  */
 function ReconcileChip() {
   const colors = palette(usePlugin().theme)
-  const [chip, setChip] = createSignal<ReturnType<typeof reconcileChip>>()
+  const [chip, setChip] = createSignal<ReturnType<typeof chipFrom>>()
   const refresh = async () => {
     try {
       const matrix = readMatrix(defaultMatrixPath())
-      setChip(reconcileChip(reconcile(matrix, await observeRoles(matrix))))
+      setChip(chipFrom(matrix, await observeRoles(matrix)))
     } catch {
       // A footer badge must never surface an error into the UI.
       setChip(undefined)

@@ -17,6 +17,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  chipFrom,
   describeReconcileWarnings,
   formatReconcileLine,
   observeRoles,
@@ -374,6 +375,18 @@ describe("chip and wiring", () => {
   test("no report means no chip", () => {
     expect(reconcileChip(undefined)).toBeUndefined()
   })
+  test("chipFrom composes the matrix and the observation into the chip", () => {
+    // r1 m-1: the TUI glue as a named, behaviourally tested function.
+    const all = chipFrom({ models: { coordinator: COORDINATOR_MODEL } }, { coordinator: { model: COORDINATOR_MODEL } })
+    expect(all?.tone).toBe("ok")
+    const drift = chipFrom(MATRIX, { coordinator: { model: BUILD_MODEL } })
+    expect(drift?.tone).toBe("err")
+    expect(drift?.text).toContain("coordinator")
+    const blind = chipFrom(MATRIX)
+    expect(blind?.tone).toBe("warn")
+    expect(blind?.text.toLowerCase()).toContain("unknown")
+    expect(chipFrom(undefined)?.tone).toBe("warn")
+  })
   const sourceOf = async (relative: string): Promise<string> => readFile(join(import.meta.dir, "..", relative), "utf8")
   test("the startup log line is wired into http.ts", async () => {
     const source = await sourceOf("src/core/http.ts")
@@ -393,7 +406,9 @@ describe("chip and wiring", () => {
   })
   test("the TUI chip wiring is in tui.tsx", async () => {
     const source = await sourceOf("src/tui.tsx")
-    expect(source).toContain("reconcileChip")
+    // r1 m-1: pin the call shape, not just the symbol — deleting the
+    // setChip(chipFrom(...)) call fails here.
+    expect(source).toContain("setChip(chipFrom(")
     expect(source).toContain("<ReconcileChip />")
   })
 })

@@ -185,6 +185,18 @@ export function reconcileChip(report: ReconcileReport | undefined): ReconcileChi
   return { text: `⟳ ${matched} role(s) match`, tone: "ok" }
 }
 
+/**
+ * The chip for one matrix and one observation, in a single call.
+ *
+ * The TUI's glue — reconcile the matrix against the observation, then chip
+ * the result — is a named function so the composition itself is behaviourally
+ * testable: deleting or rewiring it in the component changes a call site,
+ * not just an untested inline expression.
+ */
+export function chipFrom(matrix: Matrix | undefined, observado?: Observado): ReconcileChip | undefined {
+  return reconcileChip(reconcile(matrix, observado))
+}
+
 export interface ObserveOptions {
   /** OpenCode service file; defaults to `$XDG_STATE_HOME/opencode/service.json` (or `~/.local/state/...`). */
   readonly servicePath?: string
