@@ -28,7 +28,7 @@ import { auditPlan, type PlanAudit, type Severity } from "./core/audit.ts"
 import { METRIC_RULES, RULES } from "./core/rules/index.ts"
 import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./core/resume.ts"
 import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
-import { observeRoles, chipFrom, type Observado } from "./core/reconcile.ts"
+import { observeRoles, chipFrom, type Observado, type ReconcileChip } from "./core/reconcile.ts"
 import { spawn } from "node:child_process"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
@@ -181,7 +181,7 @@ function TaskList(props: {
               {`${task.id}  ${task.goal}`}
             </text>
             <Show when={props.audit ? markerFor(props.audit!.findings, task.id) : undefined}>
-              {(severity) => (
+              {(severity: Accessor<Severity>) => (
                 <text fg={severity() === "m" ? props.colors.dim : props.colors.err}>
                   {severity() === "m" ? " ·" : " !"}
                 </text>
@@ -300,7 +300,7 @@ function GatesView(props: { audit: PlanAudit; colors: Colors; width: number }) {
               {rule.title}
             </text>
             <Show when={rule.reason}>
-              {(reason) => <text fg={props.colors.warn}>{` (${reason()})`}</text>}
+              {(reason: Accessor<string>) => <text fg={props.colors.warn}>{` (${reason()})`}</text>}
             </Show>
             <Show when={rule.reason === undefined && (rule.unknowns?.length ?? 0) > 0}>
               <text fg={props.colors.warn}>
@@ -680,7 +680,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
         <text fg={colors.dim}>{`${undecided()} rule(s) could not decide — press g for reasons`}</text>
       </Show>
 
-      <Show when={error()}>{(message) => <text fg={colors.err}>{`error: ${message()}`}</text>}</Show>
+      <Show when={error()}>{(message: Accessor<string>) => <text fg={colors.err}>{`error: ${message()}`}</text>}</Show>
 
       <Show when={!loaded()}>
         <text fg={colors.dim}>loading…</text>
@@ -695,7 +695,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
       </Show>
 
       <Show when={plansView() ? undefined : plan()}>
-        {(active) => (
+        {(active: Accessor<PlanSnapshot>) => (
           <box flexDirection="column" gap={1}>
             <box flexDirection="column">
               <text fg={colors.text}>{active().title}</text>
@@ -703,7 +703,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
                 {`${progressBar(active().approved, active().deliverables)}  ${active().approved}/${active().deliverables} approved`}
               </text>
               <Show when={counts()}>
-                {(tally) => (
+                {(tally: Accessor<ReturnType<typeof taskCounts>>) => (
                   <text fg={colors.dim}>
                     {[
                       `in progress ${tally().in_progress}`,
@@ -733,17 +733,17 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
                     />
                   }
                 >
-                  {(task) => (
+                  {(task: Accessor<PlanTask>) => (
                     <TaskDetail task={task()} colors={colors} width={props.panel.width} audit={audit()} />
                   )}
                 </Show>
               }
             >
-              {(value) => <GatesView audit={value()} colors={colors} width={props.panel.width} />}
+              {(value: Accessor<PlanAudit>) => <GatesView audit={value()} colors={colors} width={props.panel.width} />}
             </Show>
 
             <Show when={queued()}>
-              {(path) => <text fg={colors.warn}>{`resume queued → ${path()}`}</text>}
+              {(path: Accessor<string>) => <text fg={colors.warn}>{`resume queued → ${path()}`}</text>}
             </Show>
 
             <Show when={active().warnings.length > 0}>
@@ -793,7 +793,7 @@ function FooterStatus() {
 
   return (
     <Show when={summary()}>
-      {(value) => (
+      {(value: Accessor<{ slug: string; approved: number; total: number; warnings: number }>) => (
         <text fg={value().warnings > 0 ? colors.err : progressColor(colors, value().approved, value().total)}>
           {`PLAN ${value().approved}/${value().total}${value().warnings > 0 ? ` ⚠${value().warnings}` : ""}`}
         </text>
@@ -827,7 +827,7 @@ function ReconcileChip(props: { observado: Accessor<Observado | undefined> }) {
   })
   return (
     <Show when={chip()}>
-      {(value) => (
+      {(value: Accessor<ReconcileChip>) => (
         <text fg={value().tone === "err" ? colors.err : value().tone === "warn" ? colors.warn : colors.ok}>
           {value().text}
         </text>
@@ -848,7 +848,7 @@ export default Plugin.define({
     // every role "not observed" on every launch. Structurally-unmapped roles
     // stay out of the per-launch warnings — the startup surfaces keep
     // reporting them in full.
-    const observation = createSignal<Observado | undefined>(undefined)
+    const [observation, setObservation] = createSignal<Observado | undefined>(undefined)
     void (async () => {
       try {
         const matrix = readMatrix(defaultMatrixPath())
