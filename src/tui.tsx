@@ -636,11 +636,12 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
   }
 
   /**
-   * Structural hygiene for the selected plan (`h`): malformed backlog rows are
-   * moved to the log and a missing PLAN.md is replaced by a generated pointer.
-   * Status sync is deliberately NOT part of the keybinding — it is judgement
-   * work the CLI's `--update-status` owns. All logic lives in core/hygiene.ts;
-   * this only picks the target, toasts the outcome, and re-reads the ledger.
+   * Structural hygiene for the selected plan (`h`): TRACKING malformed backlog
+   * rows are moved to the log — deliverable-shaped rows are reported, never
+   * moved — and a missing PLAN.md is replaced by a generated pointer. Status
+   * sync is deliberately NOT part of the keybinding — it is judgement work the
+   * CLI's `--update-status` owns. All logic lives in core/hygiene.ts; this only
+   * picks the target, toasts the outcome, and re-reads the ledger.
    */
   const runHygiene = async () => {
     const current = plansView() ? plans()[planCursor()] : plan()
@@ -649,6 +650,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
     const result = await applyHygieneFix(join(root, ORCHESTRATION_DIRNAME, current.slug))
     const parts = [
       `${result.rowsMoved.length} row(s) moved`,
+      ...(result.rowsReported.length > 0 ? [`${result.rowsReported.length} deliverable row(s) reported`] : []),
       result.planPointerCreated ? "PLAN.md pointer created" : "PLAN.md present",
       `${result.staleCandidates.length} stale candidate(s)`,
     ]

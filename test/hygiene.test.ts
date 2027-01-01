@@ -23,6 +23,7 @@ import {
   fixMalformedRows,
   syncStaleCells,
   type HygieneSource,
+  type MalformedRowClassification,
 } from "../src/core/hygiene.ts"
 import { parseState } from "../src/core/state.ts"
 
@@ -34,6 +35,12 @@ const VALID_ROW = "| D1 | Ship it | `src/a.ts` | ts | `builder` | AC | `bun test
 const PR_ROW = "| **PR #86** (webapp) | ship the thing | review pending |"
 const PIPE_ROW =
   "| D2 | Deploy | `k8s` | yaml | `devops` | AC | `curl -s https://x | grep marker`; `kubectl get pods` | — | — | pending |"
+/** 9 cells against the 10-column header — deliverable-shaped, ends in a status word. */
+const SHORT_ROW =
+  "| D5 | Reset por email dos legacy-only | — | — | OUT OF SCOPE (decisão 2026-12-08) | — | — | — | CLOSED |"
+/** Extra pipes again, but the id cell carries an em-dash annotation — still deliverable-shaped. */
+const ANNOTATED_ROW =
+  "| D2 — **APPROVED** (r1 early close) | Assets de demo | screenshot | — | — | AC | `bun test` | — | — | pending | extra |"
 
 const CERTIFIED = "# LAB certification\n\n- **Verdict:** **CERTIFIED** — health rows PASS with evidence.\n"
 const NOT_CERTIFIED = "# LAB certification\n\n**PROD: NOT CERTIFIED** — nothing was touched.\n"
@@ -86,10 +93,11 @@ async function tempPlanDir(stateText: string, files: Record<string, string> = {}
 describe("fixMalformedRows", () => {
   test("moves a malformed row losslessly into the log", () => {
     const text = stateMarkdown({ rows: [VALID_ROW, PR_ROW] })
-    const { text: fixed, moved } = fixMalformedRows(text, { date: DATE })
+    const { text: fixed, moved, reported } = fixMalformedRows(text, { date: DATE })
 
     // The full raw text is moved verbatim…
     expect(moved).toEqual([PR_ROW])
+    expect(reported).toEqual([])
     expect(fixed).toContain(
       `- ${DATE}: **HIGIENE backlog — consolidação** | movida linha malformada «PR #86 (webapp)» (3 células vs header 10): ${PR_ROW}`,
     )
@@ -100,14 +108,46 @@ describe("fixMalformedRows", () => {
     expect(parseState(fixed).tasks.map((task) => task.id)).toEqual(["D1"])
   })
 
-  test("preserves a row whose cells embed backticks and pipes", () => {
+  test("never moves a deliverable row whose cells embed backticks and pipes", () => {
     const text = stateMarkdown({ rows: [VALID_ROW, PIPE_ROW] })
-    const { text: fixed, moved } = fixMalformedRows(text, { date: DATE })
+    const { text: fixed, moved, reported } = fixMalformedRows(text, { date: DATE })
 
-    expect(moved).toEqual([PIPE_ROW])
-    // Every backtick and every pipe of the raw row survives in the entry.
-    expect(fixed).toContain(`: ${PIPE_ROW}`)
-    expect(parseState(fixed).tasks.map((task) => task.id)).toEqual(["D1"])
+    // Deliverable-shaped: reported, never moved — the whole document is untouched.
+    expect(moved).toEqual([])
+    expect(reported).toEqual([PIPE_ROW])
+    expect(fixed).toBe(text)
+    // The deliverable still counts exactly once.
+    expect(parseState(fixed).tasks.map((task) => task.id)).toEqual(["D1", "D2"])
+  })
+
+  test("never moves a short deliverable row", () => {
+    const text = stateMarkdown({ rows: [VALID_ROW, SHORT_ROW] })
+    const { text: fixed, moved, reported } = fixMalformedRows(text, { date: DATE })
+
+    expect(moved).toEqual([])
+    expect(reported).toEqual([SHORT_ROW])
+    expect(fixed).toBe(text)
+  })
+
+  test("never moves a deliverable row annotated after the id", () => {
+    const text = stateMarkdown({ rows: [VALID_ROW, ANNOTATED_ROW] })
+    const { text: fixed, moved, reported } = fixMalformedRows(text, { date: DATE })
+
+    expect(moved).toEqual([])
+    expect(reported).toEqual([ANNOTATED_ROW])
+    expect(fixed).toBe(text)
+  })
+
+  test("moves only the tracking row when both shapes are present", () => {
+    const text = stateMarkdown({ rows: [VALID_ROW, PR_ROW, PIPE_ROW, SHORT_ROW] })
+    const { text: fixed, moved, reported } = fixMalformedRows(text, { date: DATE })
+
+    expect(moved).toEqual([PR_ROW])
+    expect(reported).toEqual([PIPE_ROW, SHORT_ROW])
+    // Full-table comparison: the ONLY table change is the removed tracking row.
+    const originalTable = text.slice(0, text.indexOf("## Log"))
+    const fixedTable = fixed.slice(0, fixed.indexOf("## Log"))
+    expect(fixedTable).toBe(originalTable.replace(`${PR_ROW}\n`, ""))
   })
 
   test("moves several malformed rows, one log entry each", () => {
@@ -122,7 +162,7 @@ describe("fixMalformedRows", () => {
 
   test("leaves a well-formed ledger byte-identical", () => {
     const clean = stateMarkdown({ rows: [VALID_ROW] })
-    expect(fixMalformedRows(clean, { date: DATE })).toEqual({ text: clean, moved: [] })
+    expect(fixMalformedRows(clean, { date: DATE })).toEqual({ text: clean, moved: [], reported: [] })
   })
 
   test("handles a file that does not end with a newline", () => {
@@ -164,8 +204,64 @@ describe("detectIssues", () => {
       taskId: "PR #86 (webapp)",
       cells: 3,
       headerCells: 10,
+      classification: "tracking",
     })
     expect(malformed[0].row).toBe(PR_ROW)
+  })
+
+  test("classifies malformed rows: tracking vs deliverable-shaped", () => {
+    const cases: readonly (readonly [string, MalformedRowClassification])[] = [
+      [PR_ROW, "tracking"],
+      ["| **U5** | odd id | three cells |", "tracking"],
+      ["| D1x | not an id | three cells |", "tracking"],
+      [PIPE_ROW, "deliverable-extra-pipes"],
+      [ANNOTATED_ROW, "deliverable-extra-pipes"],
+      [SHORT_ROW, "deliverable-short"],
+    ]
+    for (const [row, expected] of cases) {
+      const malformed = detectIssues(source({ rows: [VALID_ROW, row] })).filter(
+        (issue) => issue.kind === "malformed-row",
+      )
+      expect(malformed).toHaveLength(1)
+      expect(malformed[0].classification).toBe(expected)
+    }
+  })
+
+  test("the deliverable-id boundary: D1, D10 and D1x classify distinctly", () => {
+    const classifyIdCell = (idCell: string): MalformedRowClassification | undefined => {
+      const malformed = detectIssues(source({ rows: [VALID_ROW, `| ${idCell} | x | y |`] })).filter(
+        (issue) => issue.kind === "malformed-row",
+      )
+      return malformed[0]?.classification
+    }
+    // D10 is its own deliverable id — the greedy digit run must not stop at D1.
+    expect(classifyIdCell("D1")).toBe("deliverable-short")
+    expect(classifyIdCell("D10")).toBe("deliverable-short")
+    // No word boundary after the digits: D1x is not a deliverable id.
+    expect(classifyIdCell("D1x")).toBe("tracking")
+  })
+
+  test("an annotation after the id still classifies deliverable", () => {
+    const malformed = detectIssues(source({ rows: [VALID_ROW, ANNOTATED_ROW] })).filter(
+      (issue) => issue.kind === "malformed-row",
+    )
+    expect(malformed[0].classification).toBe("deliverable-extra-pipes")
+    expect(malformed[0].taskId).toBe("D2 — APPROVED (r1 early close)")
+  })
+
+  test("report-only rows carry diagnosis and repair hint", () => {
+    const malformed = detectIssues(source({ rows: [VALID_ROW, PIPE_ROW, SHORT_ROW] })).filter(
+      (issue) => issue.kind === "malformed-row",
+    )
+    const extra = malformed.find((issue) => issue.classification === "deliverable-extra-pipes")
+    const short = malformed.find((issue) => issue.classification === "deliverable-short")
+    expect(extra?.diagnosis).toContain("LAST cell")
+    expect(extra?.hint).toContain("·")
+    expect(short?.diagnosis).toContain('"other"')
+    expect(short?.diagnosis).toContain("9 cells vs 10")
+    // The short fixture row ends in CLOSED — the status column survived, so the
+    // diagnosis must point at a missing middle column, not at the status.
+    expect(short?.diagnosis).toContain("middle column")
   })
 
   test("reports missing PLAN.md only when the file is absent", () => {
@@ -338,6 +434,7 @@ describe("applyHygieneFix", () => {
     const first = await applyHygieneFix(directory, { date: DATE, backupRoot: backups })
     expect(first.planPointerCreated).toBe(true)
     expect(first.rowsMoved).toEqual([PR_ROW])
+    expect(first.rowsReported).toEqual([])
     const pointer = await readFile(join(directory, "PLAN.md"), "utf8")
     expect(pointer).toContain("# Plan — demo")
     expect(pointer).toContain("docs/plans/demo.md")
@@ -359,6 +456,29 @@ describe("applyHygieneFix", () => {
     expect(result.backup).toBeDefined()
     expect(await readFile(result.backup!, "utf8")).toBe(original)
     expect(await readFile(join(directory, "state.md"), "utf8")).not.toBe(original)
+    await rm(dirname(directory), { recursive: true, force: true })
+  })
+
+  test("reports deliverable-shaped malformed rows without moving them", async () => {
+    const original = stateMarkdown({ rows: [VALID_ROW, PR_ROW, PIPE_ROW] })
+    const directory = await tempPlanDir(original)
+    const backups = join(directory, "..", "..", "backups")
+
+    const first = await applyHygieneFix(directory, { date: DATE, backupRoot: backups })
+    expect(first.rowsMoved).toEqual([PR_ROW])
+    expect(first.rowsReported).toEqual([PIPE_ROW])
+
+    const state = await readFile(join(directory, "state.md"), "utf8")
+    const table = state.slice(0, state.indexOf("## Log"))
+    // Full-table comparison: only the tracking row is gone, the deliverable row
+    // survives byte-identical.
+    expect(table).toBe(original.slice(0, original.indexOf("## Log")).replace(`${PR_ROW}\n`, ""))
+
+    // A second run has nothing left to move — the deliverable row stays put.
+    const second = await applyHygieneFix(directory, { date: "2027-02-02", backupRoot: backups })
+    expect(second.rowsMoved).toEqual([])
+    expect(second.rowsReported).toEqual([PIPE_ROW])
+    expect(second.unchanged).toBe(true)
     await rm(dirname(directory), { recursive: true, force: true })
   })
 
@@ -472,6 +592,59 @@ describe("bin/hygiene.ts", () => {
     }
   })
 
+  test("summary splits malformed rows into tracking and report-only classes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pop-hygiene-cli-"))
+    const directory = join(root, ".orchestration", "demo")
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, "state.md"),
+      stateMarkdown({ rows: [VALID_ROW, PR_ROW, PIPE_ROW, SHORT_ROW] }),
+      "utf8",
+    )
+    try {
+      const home = await mkdtemp(join(tmpdir(), "pop-hygiene-home-"))
+      try {
+        const failed = await run("bun", [cli, "--root", root], { env: { ...process.env, HOME: home } }).catch(
+          (error: { code?: number; stdout?: string }) => ({ code: error.code ?? 1, stdout: error.stdout ?? "" }),
+        )
+        expect(failed.code).toBe(1)
+        expect(failed.stdout).toContain(
+          "malformed rows: 1 tracking (movable) · 1 deliverable extra-pipes (report-only) · 1 deliverable short (report-only)",
+        )
+      } finally {
+        await rm(home, { recursive: true, force: true })
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("--fix moves only tracking rows and reports the deliverable ones", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pop-hygiene-cli-"))
+    const directory = join(root, ".orchestration", "demo")
+    await mkdir(directory, { recursive: true })
+    const original = stateMarkdown({ rows: [VALID_ROW, PR_ROW, PIPE_ROW] })
+    await writeFile(join(directory, "state.md"), original, "utf8")
+    try {
+      const home = await mkdtemp(join(tmpdir(), "pop-hygiene-home-"))
+      try {
+        const fixed = await run("bun", [cli, "--root", root, "--fix"], { env: { ...process.env, HOME: home } })
+        expect(fixed.stdout).toContain("1 row(s) moved to log")
+        expect(fixed.stdout).toContain("1 deliverable row(s) reported (not moved)")
+
+        const state = await readFile(join(directory, "state.md"), "utf8")
+        // Full-table comparison: only the tracking row is gone; the deliverable
+        // row with extra pipes survives byte-identical.
+        const table = state.slice(0, state.indexOf("## Log"))
+        expect(table).toBe(original.slice(0, original.indexOf("## Log")).replace(`${PR_ROW}\n`, ""))
+      } finally {
+        await rm(home, { recursive: true, force: true })
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("--json reports machine-readable issues and totals", async () => {
     const { root, cleanup } = await cliFixture()
     try {
@@ -481,15 +654,27 @@ describe("bin/hygiene.ts", () => {
       const report = JSON.parse(result.stdout) as {
         root: string
         mode: string
-        plans: { slug: string; issues: unknown[] }[]
-        totals: { malformedRows: number; missingPlanMd: number; skipped: number }
+        plans: { slug: string; issues: { kind: string; classification?: string }[] }[]
+        totals: {
+          malformedRows: number
+          malformedTracking: number
+          malformedDeliverableExtraPipes: number
+          malformedDeliverableShort: number
+          missingPlanMd: number
+          skipped: number
+        }
         exitCode: number
       }
       expect(report.mode).toBe("dry-run")
       expect(report.totals.malformedRows).toBe(1)
+      expect(report.totals.malformedTracking).toBe(1)
+      expect(report.totals.malformedDeliverableExtraPipes).toBe(0)
+      expect(report.totals.malformedDeliverableShort).toBe(0)
       expect(report.totals.missingPlanMd).toBe(1)
       expect(report.totals.skipped).toBe(1)
-      expect(report.plans.find((plan) => plan.slug === "demo")?.issues).toHaveLength(2)
+      const demo = report.plans.find((plan) => plan.slug === "demo")
+      expect(demo?.issues).toHaveLength(2)
+      expect(demo?.issues.find((issue) => issue.kind === "malformed-row")?.classification).toBe("tracking")
       expect(report.exitCode).toBe(1)
     } finally {
       await cleanup()

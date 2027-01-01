@@ -7,8 +7,9 @@
  *   bun bin/hygiene.ts [<slug>] [--root <dir>] [--fix] [--update-status] [--json]
  *
  * Default (no flags) is a dry-run: it reads, parses and reports — never
- * writes. `--fix` applies the structural repairs (malformed rows moved to the
- * log + PLAN.md pointers) with a backup of every replaced `state.md`;
+ * writes. `--fix` applies the structural repairs (TRACKING malformed rows moved
+ * to the log + PLAN.md pointers; deliverable-shaped malformed rows are reported,
+ * never moved) with a backup of every replaced `state.md`;
  * `--update-status` additionally applies stale-cell syncs with unambiguous log
  * evidence (it implies `--fix`). Exit 0 when clean or when a fix succeeded,
  * 1 when a dry-run found issues — so CI can gate on the corpus.
@@ -33,7 +34,8 @@ const USAGE = `plan hygiene — malformed backlog rows, PLAN.md pointers, eviden
 
   <slug>                 only this plan (default: every plan under .orchestration/)
   --root <dir>           workspace root holding .orchestration/ (default: resolved from cwd)
-  --fix                  apply structural hygiene: move malformed rows into the log,
+  --fix                  apply structural hygiene: move TRACKING malformed rows into
+                         the log (deliverable-shaped rows are reported, never moved),
                          create a missing PLAN.md pointer (state.md backed up first)
   --update-status        additionally apply stale-cell syncs with unambiguous log
                          evidence (implies --fix; never guesses)
@@ -103,6 +105,8 @@ const selected = slug !== undefined ? [slug] : names
 
 interface PlanActions {
   readonly rowsMoved: readonly string[]
+  /** Deliverable-shaped malformed rows — reported, never moved. */
+  readonly rowsReported: readonly string[]
   readonly planPointerCreated: boolean
   readonly backup?: string
   readonly staleCandidates: readonly string[]
@@ -138,6 +142,7 @@ for (const name of selected) {
     })
     actions = {
       rowsMoved: result.rowsMoved,
+      rowsReported: result.rowsReported,
       planPointerCreated: result.planPointerCreated,
       backup: result.backup,
       staleCandidates: result.staleCandidates.map((candidate) => candidate.taskId),
@@ -154,6 +159,9 @@ for (const name of selected) {
 
 const scanned = reports.filter((report) => report.skipped === undefined)
 const malformedRows = scanned.flatMap((report) => report.issues.filter((issue) => issue.kind === "malformed-row"))
+const trackingRows = malformedRows.filter((issue) => issue.classification === "tracking")
+const extraPipeRows = malformedRows.filter((issue) => issue.classification === "deliverable-extra-pipes")
+const shortRows = malformedRows.filter((issue) => issue.classification === "deliverable-short")
 const missingPlanMd = scanned.flatMap((report) => report.issues.filter((issue) => issue.kind === "missing-plan-md"))
 const staleCandidates = scanned.flatMap((report) => report.issues.filter((issue) => issue.kind === "stale-candidate"))
 const rowsMoved = reports.flatMap((report) => report.actions?.rowsMoved ?? [])
@@ -166,6 +174,9 @@ const totals = {
   plans: scanned.length,
   skipped: skippedDirs.length,
   malformedRows: malformedRows.length,
+  malformedTracking: trackingRows.length,
+  malformedDeliverableExtraPipes: extraPipeRows.length,
+  malformedDeliverableShort: shortRows.length,
   missingPlanMd: missingPlanMd.length,
   staleCandidates: staleCandidates.length,
   rowsMoved: rowsMoved.length,
@@ -188,8 +199,13 @@ function clip(value: string, max: number): string {
 
 function describeIssue(issue: HygieneIssue): string {
   switch (issue.kind) {
-    case "malformed-row":
-      return `malformed-row «${clip(issue.row, 90)}» — ${issue.cells} cells vs header ${issue.headerCells}`
+    case "malformed-row": {
+      const movable = issue.classification === "tracking" ? "movable" : "report-only"
+      return (
+        `malformed-row [${issue.classification} · ${movable}] «${clip(issue.row, 70)}» — ` +
+        `${issue.cells} cells vs header ${issue.headerCells} · ${issue.diagnosis}`
+      )
+    }
     case "missing-plan-md":
       return "missing-plan-md — no PLAN.md"
     case "stale-candidate":
@@ -202,6 +218,7 @@ function describeIssue(issue: HygieneIssue): string {
 function describeActions(actions: PlanActions): string {
   const parts: string[] = []
   if (actions.rowsMoved.length > 0) parts.push(`${actions.rowsMoved.length} row(s) moved to log`)
+  if (actions.rowsReported.length > 0) parts.push(`${actions.rowsReported.length} deliverable row(s) reported (not moved)`)
   if (actions.planPointerCreated) parts.push("PLAN.md pointer created")
   if (actions.synced.length > 0) parts.push(`${actions.synced.length} cell(s) synced`)
   if (actions.skipped.length > 0) parts.push(`${actions.skipped.length} candidate(s) left untouched`)
@@ -245,7 +262,10 @@ if (json) {
   }
   console.log("")
   console.log(
-    `summary: ${totals.plans} plan(s) · ${totals.skipped} skipped · ${totals.malformedRows} malformed rows · ` +
+    `summary: ${totals.plans} plan(s) · ${totals.skipped} skipped · ` +
+      `malformed rows: ${totals.malformedTracking} tracking (movable) · ` +
+      `${totals.malformedDeliverableExtraPipes} deliverable extra-pipes (report-only) · ` +
+      `${totals.malformedDeliverableShort} deliverable short (report-only) · ` +
       `${totals.missingPlanMd} missing PLAN.md · ${totals.staleCandidates} stale candidates · ` +
       `${totals.rowsMoved} row(s) moved · ${totals.pointersCreated} pointer(s) created · ${totals.cellsSynced} cell(s) synced`,
   )

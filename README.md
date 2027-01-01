@@ -154,7 +154,7 @@ a plan started later still appears.
 | `n` | jump to the next deliverable that is not approved |
 | `s` | resume: preflight, confirm, then launch a run for the selected deliverable |
 | `o` | open the plan in Plannotator for review/annotation |
-| `h` | hygiene: move malformed backlog rows into the log and create a missing `PLAN.md` pointer (status sync is CLI-only — see [Plan hygiene](#plan-hygiene)) |
+| `h` | hygiene: move TRACKING malformed backlog rows into the log and create a missing `PLAN.md` pointer (deliverable-shaped rows are reported, never moved; status sync is CLI-only — see [Plan hygiene](#plan-hygiene)) |
 | `r` | re-read the ledger now |
 | `f` | fullscreen |
 | `escape` / `q` | close |
@@ -345,13 +345,27 @@ The ledger accumulates three kinds of dirt during execution. The panel key `h`
 (and `bun bin/hygiene.ts` on the CLI) clean them — detection is pure, repairs are
 lossless, and status sync never guesses.
 
-- **Malformed backlog rows** — append-only PR-tracking rows written during
-  execution whose cell count differs from the `## Delivery backlog` header. The
-  parser deliberately gives short rows no status, so they inflate the
-  deliverable denominator and pin the progress bar. Hygiene moves the row's FULL
-  raw text into an appended log entry («HIGIENE backlog — consolidação») and
-  deletes the row from the table — recoverable through git history. Precedent:
-  newsletter-onda2's «consolidação 16→10 linhas».
+- **Malformed backlog rows** — rows written during execution whose cell count
+  differs from the `## Delivery backlog` header. Hygiene classifies each one by
+  its first cell, and only one class is ever moved:
+  - **tracking** — not deliverable-shaped (the id cell does not match `D\d+`,
+    e.g. `PR #86 (webapp)`): append-only tracking noise. Hygiene moves the row's
+    FULL raw text into an appended log entry («HIGIENE backlog — consolidação»)
+    and deletes it from the table — lossless, recoverable through git history.
+    Precedent: newsletter-onda2's «consolidação 16→10 linhas».
+  - **deliverable extra-pipes** — deliverable-shaped (id cell matches `D\d+`,
+    annotations like `D2 — **APPROVED**` included) with MORE cells than the
+    header: an unescaped `|` inside a cell. The parser resolves the status from
+    the LAST cell, so the row still counts as exactly one deliverable — a
+    cosmetic markdown issue. **Report-only, never moved**: moving it would drop
+    a real deliverable from the panel's count. Repair by hand: replace the
+    interior `|` with `·` (the panel's `splitRow` splits on every pipe
+    regardless of escaping, so `\|` does not change parsing).
+  - **deliverable short** — deliverable-shaped with FEWER cells than the header
+    (a missing/merged column). The parser gives such rows no status (`other`),
+    so the progress bar misreads them. **Report-only, never moved** — the
+    report states the cell counts and whether the row's last cell still reads
+    as a status (a middle column is then the missing one); realign by hand.
 - **Missing `PLAN.md`** — the plan document often lives outside the workspace. A
   generated pointer records the ledger's `- **Plan ref:**` line and links to
   `state.md` and `LAB-CERTIFICATION.md`; an existing file is never overwritten.

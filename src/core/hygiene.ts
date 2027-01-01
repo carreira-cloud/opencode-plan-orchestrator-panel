@@ -3,14 +3,20 @@
  *
  * Three diseases were found across the plan corpus (survey of 2027-01-01):
  *
- * 1. **Malformed backlog rows** — append-only PR-tracking rows written during
- *    execution whose cell count differs from the `## Delivery backlog` header.
- *    The parser deliberately gives short rows no status (see `resolveStatusCell`
- *    in `state.ts`), so they inflate the deliverable denominator and pin the
- *    progress bar. Hygiene moves the row's FULL raw text into an appended log
- *    entry and deletes the row from the table — lossless, and the text stays
- *    recoverable through git history. Precedent: the newsletter-onda2 ledger
- *    entry «HIGIENE backlog — consolidação 16→10 linhas».
+ * 1. **Malformed backlog rows** — rows written during execution whose cell
+ *    count differs from the `## Delivery backlog` header. They come in two
+ *    shapes and only one is safe to move:
+ *    - **tracking rows** (not deliverable-shaped, e.g. `PR #86`): append-only
+ *      PR-tracking noise. Hygiene moves the row's FULL raw text into an
+ *      appended log entry and deletes it from the table — lossless, recoverable
+ *      through git history. Precedent: newsletter-onda2's «consolidação 16→10
+ *      linhas».
+ *    - **deliverable-shaped rows** (first cell matches `D\d+`): a REAL
+ *      deliverable the panel counts. Moving one would make it vanish from the
+ *      deliverable denominator, so hygiene NEVER moves these — it only reports
+ *      them. Extra pipes (status resolves from the last cell, the deliverable
+ *      still counts once) and short rows (the panel gives status `other`) are
+ *      cosmetic / realignment issues fixed by hand, not by deletion.
  * 2. **Missing `PLAN.md`** — most plan directories keep the plan document
  *    outside the workspace. Hygiene generates a minimal pointer when the file
  *    is absent, and never overwrites one that exists.
@@ -28,11 +34,25 @@
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
-import { parseState, TASK_STATUSES, type TaskStatus } from "./state.ts"
+import { normalizeStatus, parseState, TASK_STATUSES, type TaskStatus } from "./state.ts"
 
 /* -------------------------------------------------------------------------- */
 /* Issue model                                                                 */
 /* -------------------------------------------------------------------------- */
+
+/**
+ * What hygiene may do with a malformed backlog row:
+ * - `tracking` — not deliverable-shaped (PR rows etc.): moved to the log.
+ * - `deliverable-extra-pipes` — deliverable-shaped, more cells than the header:
+ *   report-only; the panel resolves the status from the LAST cell, so the row
+ *   still counts as exactly one deliverable.
+ * - `deliverable-short` — deliverable-shaped, fewer cells than the header:
+ *   report-only; the panel gives the row no status (`other`).
+ */
+export type MalformedRowClassification =
+  | "tracking"
+  | "deliverable-extra-pipes"
+  | "deliverable-short"
 
 export interface MalformedRowIssue {
   readonly kind: "malformed-row"
@@ -43,6 +63,12 @@ export interface MalformedRowIssue {
   readonly taskId: string
   readonly cells: number
   readonly headerCells: number
+  /** Whether the row is movable (tracking) or report-only (deliverable-shaped). */
+  readonly classification: MalformedRowClassification
+  /** What the panel does with this row and why it is (not) moved. */
+  readonly diagnosis: string
+  /** How to repair a report-only row, when a repair exists. */
+  readonly hint: string
 }
 
 export interface MissingPlanMdIssue {
@@ -117,6 +143,61 @@ function stripCell(value: string): string {
     .replace(/^_(.*)_$/, "$1")
     .replace(/\s+/g, " ")
     .trim()
+}
+
+/**
+ * Deliverable ids are `D` + digits. The `\b` keeps `D1` from being a prefix of
+ * `D10` (the greedy `\d+` takes the whole number) while still tolerating an
+ * em-dash/annotation trailing the id in the same cell — `D2 — **APPROVED** …`
+ * is still deliverable-shaped.
+ */
+const DELIVERABLE_ID = /^D\d+\b/i
+
+/** Classifies a malformed row: only non-deliverable-shaped rows may move to the log. */
+function classifyMalformedRow(cells: readonly string[], headerCells: number): MalformedRowClassification {
+  if (!DELIVERABLE_ID.test(stripCell(cells[0] ?? ""))) return "tracking"
+  return cells.length > headerCells ? "deliverable-extra-pipes" : "deliverable-short"
+}
+
+/**
+ * The diagnosis and repair hint carried by every malformed row issue. Tracking
+ * rows are movable; deliverable-shaped rows are report-only — moving them would
+ * delete a real deliverable from the panel's count.
+ */
+function malformedGuidance(
+  classification: MalformedRowClassification,
+  cells: readonly string[],
+  headerCells: number,
+): { diagnosis: string; hint: string } {
+  switch (classification) {
+    case "tracking":
+      return {
+        diagnosis: "tracking row (not deliverable-shaped) — safe to move to the log losslessly",
+        hint: "--fix moves the row's full raw text into an appended log entry",
+      }
+    case "deliverable-extra-pipes":
+      return {
+        diagnosis:
+          "deliverable-shaped with extra pipes — the panel resolves status from the LAST cell, so the deliverable still counts exactly once; cosmetic markdown issue (unescaped `|` inside a cell)",
+        hint: "replace interior `|` with `·` to repair — the panel's splitRow splits on every pipe regardless of escaping, so a backslash escape does not change parsing",
+      }
+    case "deliverable-short": {
+      const last = stripCell(cells[cells.length - 1] ?? "")
+      // A short row still ending in a status word means a MIDDLE column is
+      // missing/merged — the status column itself survived. Report it so the
+      // realignment has a starting point; otherwise just the counts.
+      const statusHint =
+        normalizeStatus(last) !== "other"
+          ? `; the last cell «${last}» reads as a status, so a middle column is missing/merged rather than the status`
+          : ""
+      return {
+        diagnosis:
+          `deliverable-shaped but short — the panel gives the row status "other" (a row shorter than the header gets no status cell); ` +
+          `manual realignment needed: ${cells.length} cells vs ${headerCells} header columns${statusHint}`,
+        hint: "realign the row's cells to the header by hand — do not delete it",
+      }
+    }
+  }
 }
 
 /** Cuts a document at `##`-level headings, mirroring `state.ts`'s `splitSections`. */
@@ -249,6 +330,8 @@ export function detectIssues(source: HygieneSource): HygieneIssue[] {
   if (table) {
     for (const row of table.rows) {
       if (row.cells.length === table.header.length) continue
+      const classification = classifyMalformedRow(row.cells, table.header.length)
+      const guidance = malformedGuidance(classification, row.cells, table.header.length)
       issues.push({
         kind: "malformed-row",
         slug: source.slug,
@@ -256,6 +339,9 @@ export function detectIssues(source: HygieneSource): HygieneIssue[] {
         taskId: stripCell(row.cells[0] ?? ""),
         cells: row.cells.length,
         headerCells: table.header.length,
+        classification,
+        diagnosis: guidance.diagnosis,
+        hint: guidance.hint,
       })
     }
   }
@@ -292,8 +378,10 @@ export function detectIssues(source: HygieneSource): HygieneIssue[] {
 
 export interface MalformedRowFix {
   readonly text: string
-  /** Full raw row text moved out of the table, in table order. */
+  /** Full raw row text moved out of the table (tracking rows only), in table order. */
   readonly moved: string[]
+  /** Full raw row text of deliverable-shaped malformed rows — reported, never moved. */
+  readonly reported: string[]
 }
 
 function today(): string {
@@ -325,31 +413,39 @@ function withAppendedEntries(lines: string[], newline: string, entries: string[]
 }
 
 /**
- * Moves every malformed backlog row into the log, losslessly: one appended log
- * entry per row carrying the row's FULL raw text verbatim, then the row is
- * deleted from the table. Valid rows are untouched — every other byte of the
- * file is preserved, including the newline convention.
+ * Moves every TRACKING malformed backlog row into the log, losslessly: one
+ * appended log entry per row carrying the row's FULL raw text verbatim, then the
+ * row is deleted from the table. Deliverable-shaped rows are never moved — they
+ * are returned in `reported` so the caller can surface them; deleting one would
+ * drop a real deliverable from the panel's count. Valid rows are untouched —
+ * every other byte of the file is preserved, including the newline convention.
  */
 export function fixMalformedRows(stateText: string, options: { date?: string } = {}): MalformedRowFix {
   const table = findBacklogTable(stateText)
-  if (!table) return { text: stateText, moved: [] }
+  if (!table) return { text: stateText, moved: [], reported: [] }
   const malformed = table.rows.filter((row) => row.cells.length !== table.header.length)
-  if (malformed.length === 0) return { text: stateText, moved: [] }
+  if (malformed.length === 0) return { text: stateText, moved: [], reported: [] }
+
+  const isTracking = (row: { cells: string[] }) =>
+    classifyMalformedRow(row.cells, table.header.length) === "tracking"
+  const movable = malformed.filter(isTracking)
+  const reported = malformed.filter((row) => !isTracking(row)).map((row) => row.text)
+  if (movable.length === 0) return { text: stateText, moved: [], reported }
 
   const { lines, newline } = splitForRepair(stateText)
-  const removed = new Set(malformed.map((row) => row.index))
+  const removed = new Set(movable.map((row) => row.index))
   const kept = lines.filter((_, index) => !removed.has(index))
-  const moved = malformed.map((row) => row.text)
+  const moved = movable.map((row) => row.text)
 
   const date = options.date ?? today()
-  const entries = malformed.map(
+  const entries = movable.map(
     (row) =>
       `- ${date}: **HIGIENE backlog — consolidação** | movida linha malformada «${stripCell(
         row.cells[0] ?? "",
       )}» (${row.cells.length} células vs header ${table.header.length}): ${row.text}`,
   )
 
-  return { text: withAppendedEntries(kept, newline, entries), moved }
+  return { text: withAppendedEntries(kept, newline, entries), moved, reported }
 }
 
 /**
@@ -523,8 +619,10 @@ export interface HygieneFixResult {
   readonly slug: string
   readonly directory: string
   readonly stateFile: string
-  /** Full raw row texts moved out of the backlog table. */
+  /** Full raw row texts moved out of the backlog table (tracking rows only). */
   readonly rowsMoved: string[]
+  /** Deliverable-shaped malformed rows — reported, never moved. */
+  readonly rowsReported: string[]
   readonly planPointerCreated: boolean
   /** `state.md` backup path, present only when the file was replaced. */
   readonly backup?: string
@@ -538,11 +636,12 @@ export interface HygieneFixResult {
 }
 
 /**
- * The in-process hygiene fix shared by the CLI and the TUI keybinding:
- * malformed rows are moved to the log and a missing `PLAN.md` is replaced by a
- * generated pointer. `state.md` is backed up before its first write. Status
- * sync is opt-in (`syncStale`) because it is judgement work — the TUI never
- * sets it, the CLI only behind `--update-status`.
+ * The in-process hygiene fix shared by the CLI and the TUI keybinding: TRACKING
+ * malformed rows are moved to the log (deliverable-shaped rows are reported,
+ * never moved) and a missing `PLAN.md` is replaced by a generated pointer.
+ * `state.md` is backed up before its first write. Status sync is opt-in
+ * (`syncStale`) because it is judgement work — the TUI never sets it, the CLI
+ * only behind `--update-status`.
  */
 export async function applyHygieneFix(
   directory: string,
@@ -617,6 +716,7 @@ export async function applyHygieneFix(
     directory,
     stateFile: join(directory, "state.md"),
     rowsMoved: fixed.moved,
+    rowsReported: fixed.reported,
     planPointerCreated,
     backup,
     staleCandidates,
