@@ -1,0 +1,27 @@
+/**
+ * Typecheck-only config (`bun run check`).
+ *
+ * Same program as `tsconfig.json`, with two deliberate differences that exist
+ * only for the checker — the build stays on `tsconfig.json` untouched:
+ *
+ * - `jsxImportSource: "@opentui/solid"`: the TUI intrinsics (`box`, `text`, `fg`,
+ *   …) are declared in `@opentui/solid`'s `jsx-runtime`, not in `solid-js`'s. The
+ *   runner compiles the plugin with its own settings, so pointing the checker at
+ *   the host's JSX runtime types is what makes `src/tui.tsx` checkable at all.
+ * - `types: ["node", "bun"]`: `src/core/probes.ts` uses `import.meta.dir`
+ *   (bun-only, chosen over `node:url` because the browser build target has no
+ *   `fileURLToPath`), so the bun globals must be in the program.
+ *
+ * Why the project had no typecheck before: `bun test` only imports `core/*`, so
+ * an undefined identifier in `src/tui.tsx` (`setObservation`, 2027-01-01) passed
+ * the whole suite and crashed the TUI at runtime. This config is the gate that
+ * catches that class of bug.
+ */
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "jsxImportSource": "@opentui/solid",
+    "types": ["node", "bun"]
+  },
+  "include": ["src"]
+}

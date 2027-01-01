@@ -19,6 +19,7 @@
  */
 
 import { createHash } from "node:crypto"
+import type { Dirent } from "node:fs"
 import { readdir, readFile, stat } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -404,6 +405,8 @@ interface ParsedState {
     readonly invariants: boolean
     readonly escalations: boolean
     readonly acceptanceCriteria: boolean
+    /** Whether a `## Delivery backlog` (or `## Backlog`) table was found. */
+    readonly backlog: boolean
   }
   readonly warnings: string[]
 }
@@ -1030,7 +1033,7 @@ async function mtime(path: string): Promise<number | undefined> {
 /** Lists plan slugs: directories under `.orchestration/` that actually hold a plan. */
 export async function listPlanSlugs(root: string): Promise<string[]> {
   const directory = join(root, ORCHESTRATION_DIRNAME)
-  let entries: Awaited<ReturnType<typeof readdir>>
+  let entries: Dirent[]
   try {
     entries = await readdir(directory, { withFileTypes: true })
   } catch {
@@ -1221,7 +1224,7 @@ export async function findOrchestrationRoot(start: string, maxDepth = 4): Promis
  * skipped, and the walk is capped so a large home directory stays cheap.
  */
 async function scanChildren(directory: string, maxEntries = 200): Promise<string[]> {
-  let entries: Awaited<ReturnType<typeof readdir>>
+  let entries: Dirent[]
   try {
     entries = await readdir(directory, { withFileTypes: true })
   } catch {

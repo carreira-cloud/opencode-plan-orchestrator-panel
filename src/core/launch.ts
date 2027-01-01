@@ -170,7 +170,7 @@ export async function preflight(
  * the panel spawns the binary itself and needs to know it exists first.
  */
 export function resolvePlannotatorBinary(
-  env: { PATH?: string } = process.env,
+  env: Readonly<Record<string, string | undefined>> = process.env,
   extra: readonly string[] = [join(homedir(), ".local", "bin")],
 ): string | undefined {
   const candidates: string[] = []

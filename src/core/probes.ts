@@ -8,6 +8,7 @@
  */
 
 import { execFile } from "node:child_process"
+import type { Dirent } from "node:fs"
 import { readdir, stat } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { promisify } from "node:util"
@@ -68,7 +69,7 @@ async function discoverRepos(root: string): Promise<string[]> {
 
   await consider(root)
 
-  let entries: Awaited<ReturnType<typeof readdir>> = []
+  let entries: Dirent[] = []
   try {
     entries = await readdir(root, { withFileTypes: true })
   } catch {
@@ -81,7 +82,7 @@ async function discoverRepos(root: string): Promise<string[]> {
     const child = join(root, entry.name)
     await consider(child)
     // One level deeper covers monorepos that keep repositories in subfolders.
-    let nested: Awaited<ReturnType<typeof readdir>> = []
+    let nested: Dirent[] = []
     try {
       nested = await readdir(child, { withFileTypes: true })
     } catch {

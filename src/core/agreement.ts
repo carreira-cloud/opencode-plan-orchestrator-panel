@@ -29,6 +29,7 @@
  * the agents dir, `state.ts` for plan enumeration and parsing).
  */
 
+import type { Dirent } from "node:fs"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
@@ -201,7 +202,7 @@ function packageNameOfDir(dir: string): string | undefined {
  * the repo name, and the report shows the owners so the basis is visible.
  */
 function cachedPackageName(repo: string, npmCacheDir: string): string | undefined {
-  let entries: ReturnType<typeof readdirSync>
+  let entries: Dirent[]
   try {
     entries = readdirSync(npmCacheDir, { withFileTypes: true })
   } catch {
@@ -211,7 +212,7 @@ function cachedPackageName(repo: string, npmCacheDir: string): string | undefine
   for (const entry of entries) {
     if (!entry.isDirectory() || !entry.name.startsWith(prefix)) continue
     const base = join(npmCacheDir, entry.name)
-    let timestamps: ReturnType<typeof readdirSync>
+    let timestamps: Dirent[]
     try {
       timestamps = readdirSync(base, { withFileTypes: true })
     } catch {
@@ -314,7 +315,7 @@ function pluginOwners(
   // An absent discovery dir is noted by the caller: nothing to discover is an
   // observation (a fresh machine), not a contract violation.
   if (existsSync(discoveryDir)) {
-    let entries: ReturnType<typeof readdirSync>
+    let entries: Dirent[]
     try {
       entries = readdirSync(discoveryDir, { withFileTypes: true })
     } catch {

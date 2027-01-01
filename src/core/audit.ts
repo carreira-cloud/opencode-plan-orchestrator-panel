@@ -64,7 +64,7 @@ export interface PreviousSnapshot {
   readonly counters: {
     readonly approved: number
     readonly approvedIds: readonly string[]
-    readonly deliverables: number
+    readonly deliverables: number | null
     readonly rounds: number | null
     readonly commits: number | null
     readonly escalations: number | null
