@@ -9,7 +9,7 @@ import { beforeEach, describe, expect, test } from "bun:test"
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { describeLaunch, preflight, resolvePlannotatorBinary } from "../src/core/launch.ts"
+import { agentIdFor, describeLaunch, preflight, resolvePlannotatorBinary } from "../src/core/launch.ts"
 import { snapshotFromMarkdown } from "../src/core/state.ts"
 
 const MARKDOWN = [
@@ -158,6 +158,64 @@ describe("command and summary", () => {
     expect(summary).toContain("local_llm/qwen4")
     expect(summary).toContain("15 run(s)")
     expect(summary).toContain("spends real budget")
+  })
+})
+
+describe("agent id resolution", () => {
+  const frontmatter = (nameLine: string) => `---\n${nameLine}\nmode: primary\n---\n\n# body\n`
+
+  test("takes the agent id from the frontmatter name, not the file stem", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), frontmatter("name: Plan Orchestrator"), "utf8")
+    const check = await preflight(plan(), undefined, options())
+    expect(check.ok).toBe(true)
+    expect(check.agent).toBe("Plan Orchestrator")
+    const command = check.command ?? []
+    const at = command.indexOf("--agent")
+    expect(at).toBeGreaterThan(-1)
+    expect(command[at + 1]).toBe("Plan Orchestrator")
+    expect(command).not.toContain("orchestrator")
+  })
+
+  test("strips wrapping double quotes from the name", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), frontmatter('name: "Plan Orchestrator"'), "utf8")
+    const check = await preflight(plan(), undefined, options())
+    expect(check.agent).toBe("Plan Orchestrator")
+  })
+
+  test("strips wrapping single quotes from the name", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), frontmatter("name: 'Plan Orchestrator'"), "utf8")
+    const check = await preflight(plan(), undefined, options())
+    expect(check.agent).toBe("Plan Orchestrator")
+  })
+
+  test("falls back to the file stem when the frontmatter names nothing", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), "---\nmode: primary\n---\n\n# body\n", "utf8")
+    const check = await preflight(plan(), undefined, options())
+    expect(check.ok).toBe(true)
+    expect(check.agent).toBe("orchestrator")
+  })
+
+  test("never scans the markdown body: only frontmatter can name the agent", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), "# orchestrator\n\nname: Fake Name\n", "utf8")
+    const check = await preflight(plan(), undefined, options())
+    expect(check.agent).toBe("orchestrator")
+  })
+
+  test("an explicit selection wins over the frontmatter name", async () => {
+    await writeFile(join(agentsDir, "orchestrator.md"), frontmatter("name: Plan Orchestrator"), "utf8")
+    const check = await preflight(plan(), undefined, { ...options(), agent: "orchestrator" })
+    expect(check.ok).toBe(true)
+    expect(check.agent).toBe("orchestrator")
+    expect(check.command).not.toContain("Plan Orchestrator")
+  })
+
+  test("agentIdFor reads the name, falls back to the stem, and is undefined when unreadable", async () => {
+    const file = join(agentsDir, "orchestrator.md")
+    expect(agentIdFor(file)).toBeUndefined()
+    await writeFile(file, frontmatter("name: Plan Orchestrator"), "utf8")
+    expect(agentIdFor(file)).toBe("Plan Orchestrator")
+    await writeFile(file, "# orchestrator\n", "utf8")
+    expect(agentIdFor(file)).toBe("orchestrator")
   })
 })
 

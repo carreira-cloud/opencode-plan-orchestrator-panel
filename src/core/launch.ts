@@ -13,7 +13,7 @@
 
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { PlanSnapshot, PlanTask } from "./state.ts"
 import { describeReconcileWarnings, reconcile, type Observado } from "./reconcile.ts"
 
@@ -74,6 +74,49 @@ export function readMatrix(path: string): Matrix | undefined {
   }
 }
 
+/**
+ * The agent id the host registers for a definition file.
+ *
+ * OpenCode registers custom `.md` agents by their frontmatter `name`, literally
+ * — no slugification — so the id is the declared name, not the file stem:
+ * spawning `--agent orchestrator` for a file that names itself "Plan
+ * Orchestrator" dies with `AgentNotFoundError` on the host. Falls back to the
+ * file stem when the file declares no parseable `name:`; `undefined` only when
+ * the file cannot be read.
+ *
+ * reconcile.ts reads the same file for observation, but there falling back to
+ * the whole body is deliberate — here it must not be: the markdown body can
+ * hold arbitrary text that only looks like frontmatter.
+ */
+export function agentIdFor(file: string): string | undefined {
+  let body: string
+  try {
+    body = readFileSync(file, "utf8")
+  } catch {
+    return undefined
+  }
+  return frontmatterName(body) ?? basename(file, ".md")
+}
+
+/** The `name:` of the first `---`-delimited frontmatter block, quotes stripped. */
+function frontmatterName(body: string): string | undefined {
+  const lines = body.split(/\r?\n/)
+  if (lines[0]?.trim() !== "---") return undefined
+  const close = lines.findIndex((line, index) => index > 0 && line.trim() === "---")
+  if (close === -1) return undefined
+  for (const line of lines.slice(1, close)) {
+    const match = /^name\s*:\s*(.*)$/.exec(line)
+    if (!match) continue
+    const value = match[1].trim()
+    const quote = value.charAt(0)
+    const wrapped = value.length >= 2 && (quote === '"' || quote === "'") && value.endsWith(quote)
+    const name = wrapped ? value.slice(1, -1).trim() : value
+    // An empty name is not a usable id: the caller falls back to the stem.
+    return name.length > 0 ? name : undefined
+  }
+  return undefined
+}
+
 /** Remaining subagent runs, or `undefined` when the ledger cannot say. */
 function remainingRuns(plan: PlanSnapshot): number | undefined {
   const line = plan.budget.find((entry) => /subagent runs/i.test(entry.unit))
@@ -106,12 +149,16 @@ export async function preflight(
   if (matrix && !model) blockers.push("model matrix has no models.build row")
 
   // Prefer the coordinator persona when it is installed: a run that resumes a plan
-  // should speak the protocol, not the CLI default.
+  // should speak the protocol, not the CLI default. The host registers custom .md
+  // agents by their frontmatter `name` — literally, not the file stem — so the id
+  // is read from the definition itself (see agentIdFor).
   const installed = join(agentsDir, "orchestrator.md")
-  const agent = options.agent ?? (existsSync(installed) ? "orchestrator" : undefined)
+  const agent = options.agent ?? agentIdFor(installed)
 
   if (agent) {
-    const agentFile = join(agentsDir, `${agent}.md`)
+    // Only an explicit selection needs its definition verified: a derived id came
+    // from the installed file, which exists by construction.
+    const agentFile = options.agent ? join(agentsDir, `${options.agent}.md`) : installed
     if (!existsSync(agentFile)) blockers.push(`agent "${agent}" has no definition at ${agentFile}`)
     else if (!options.agent) warnings.push(`using the installed "${agent}" agent (no explicit selection)`)
   } else {
