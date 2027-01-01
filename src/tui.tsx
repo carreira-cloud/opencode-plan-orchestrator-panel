@@ -29,6 +29,7 @@ import { METRIC_RULES, RULES } from "./core/rules/index.ts"
 import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./core/resume.ts"
 import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
 import { observeRoles, chipFrom, type Observado, type ReconcileChip } from "./core/reconcile.ts"
+import { openPanelFromAnyRoute } from "./core/panel-flow.ts"
 import { spawn } from "node:child_process"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
@@ -925,7 +926,18 @@ export default Plugin.define({
             if (!slug) slug = plans[0].slug
 
             setSelection({ slug, root })
-            context.ui.panel.open(PANEL_NAME)
+            // The host only opens session.panel on a session route and returns
+            // false in silence otherwise; the flow creates a session when the
+            // route is home/plugin and reports every failure as a toast.
+            await openPanelFromAnyRoute(
+              {
+                router: context.ui.router,
+                client: context.client,
+                panel: context.ui.panel,
+                toast: context.ui.toast,
+              },
+              { panelName: PANEL_NAME },
+            )
           },
         },
       ],
