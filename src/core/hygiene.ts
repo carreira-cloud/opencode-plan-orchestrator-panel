@@ -31,7 +31,7 @@
  * (`bin/hygiene.ts`) and the TUI keybinding (`h` in the plan panel).
  */
 
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
 import { normalizeStatus, parseState, TASK_STATUSES, type TaskStatus } from "./state.ts"
@@ -478,7 +478,7 @@ export function buildPlanPointer(options: {
 
 export interface SyncedCell {
   readonly taskId: string
-  /** Status cell exactly as written before the sync (trimmed cell content). */
+  /** Old status cell text — trimmed cell content as splitRow sees it (markup and backticks kept). */
   readonly old: string
   readonly next: string
 }
@@ -497,9 +497,10 @@ export interface StaleSyncResult {
 
 /**
  * Applies the stale-cell syncs detection proposed: only candidates with a
- * non-null evidence proposal are written. The old cell text is preserved
- * verbatim in an appended log entry, so every sync is reversible by hand.
- * Candidates without unambiguous evidence are left untouched and reported.
+ * non-null evidence proposal are written. The old cell text — splitRow-trimmed
+ * — is preserved in an appended log entry, so every sync is reversible by
+ * hand. Candidates without unambiguous evidence are left untouched and
+ * reported.
  */
 export function syncStaleCells(
   stateText: string,
@@ -614,6 +615,25 @@ export async function backupStateFile(directory: string, timestamp: string, back
   await copyFile(join(directory, "state.md"), target)
   return target
 }
+/**
+ * Replaces `state.md` atomically: the new content lands in a temp file in the
+ * SAME directory (`state.md.tmp.<pid>`), then `rename(2)` swaps it into
+ * place. POSIX rename is atomic, so a reader never sees a half-written
+ * ledger and a crash/SIGKILL mid-write cannot truncate the original — the
+ * old file survives until the rename completes. Any failure removes the
+ * temp file and rethrows; the pre-write backup stays the caller's job.
+ */
+async function writeStateAtomically(directory: string, text: string): Promise<void> {
+  const target = join(directory, "state.md")
+  const temp = `${target}.tmp.${process.pid}`
+  try {
+    await writeFile(temp, text, "utf8")
+    await rename(temp, target)
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
 
 export interface HygieneFixResult {
   readonly slug: string
@@ -663,7 +683,7 @@ export async function applyHygieneFix(
 
   if (fixed.text !== source.stateText) {
     backup = await backupStateFile(directory, timestamp, options.backupRoot)
-    await writeFile(join(directory, "state.md"), fixed.text, "utf8")
+    await writeStateAtomically(directory, fixed.text)
     wrote = true
   }
 
@@ -698,7 +718,7 @@ export async function applyHygieneFix(
     const sync = syncStaleCells(stateText, staleCandidates, { date })
     if (sync.synced.length > 0) {
       if (!backup) backup = await backupStateFile(directory, timestamp, options.backupRoot)
-      await writeFile(join(directory, "state.md"), sync.text, "utf8")
+      await writeStateAtomically(directory, sync.text)
       wrote = true
     }
     synced.push(...sync.synced)

@@ -41,7 +41,10 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
   process.exit(0)
 }
 
-const options: AgreementOptions = {}
+// `AgreementOptions` is readonly by contract; the CLI accumulates path flags
+// one at a time, so the local builder drops the readonly modifier (type-only).
+type MutableAgreementOptions = { -readonly [K in keyof AgreementOptions]: AgreementOptions[K] }
+const options: MutableAgreementOptions = {}
 const pathOptions = {
   "agents-dir": "agentsDir",
   matrix: "matrixPath",

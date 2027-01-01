@@ -15,6 +15,7 @@
  * 1 when a dry-run found issues — so CI can gate on the corpus.
  */
 
+import type { Dirent } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -46,11 +47,6 @@ Exit codes: 0 when the corpus is clean or when a fix succeeded, 1 when a
 dry-run found issues (so CI can gate on it). Directories without state.md
 (e.g. bin/) are skipped with a note. Paths accept ~ (expanded, never fed to
 the filesystem raw).`
-
-function arg(name: string): string | undefined {
-  const index = process.argv.indexOf(`--${name}`)
-  return index >= 0 ? process.argv[index + 1] : undefined
-}
 
 function expandHome(value: string): string {
   if (value === "~") return homedir()
@@ -84,7 +80,7 @@ for (let i = 0; i < argv.length; i++) {
 const root = rootFlag !== undefined ? expandHome(rootFlag) : await resolveOrchestrationRoot([process.cwd()])
 const orchestration = join(root, ORCHESTRATION_DIRNAME)
 
-let entries: Awaited<ReturnType<typeof readdir>>
+let entries: Dirent[]
 try {
   entries = await readdir(orchestration, { withFileTypes: true })
 } catch {

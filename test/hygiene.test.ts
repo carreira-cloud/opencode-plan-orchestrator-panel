@@ -592,6 +592,48 @@ describe("bin/hygiene.ts", () => {
     }
   })
 
+  test("--update-status (implies --fix) leaves no tmp files beside the ledger and the content is correct", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pop-hygiene-cli-"))
+    const directory = join(root, ".orchestration", "demo")
+    await mkdir(directory, { recursive: true })
+    await writeFile(
+      join(directory, "state.md"),
+      stateMarkdown({
+        rows: ["| D1 | Ship it | `src/a.ts` | ts | `builder` | AC | `bun test` | — | — | pending |", PR_ROW],
+        log: ["- 2026-12-31: **D1 APPROVED** (gate PASS, merged `6ee61b1`)"],
+      }),
+      "utf8",
+    )
+    await writeFile(join(directory, "LAB-CERTIFICATION.md"), CERTIFIED, "utf8")
+    try {
+      const home = await mkdtemp(join(tmpdir(), "pop-hygiene-home-"))
+      try {
+        // --update-status implies --fix: BOTH ledger write sites run (the
+        // structural row move + the stale-cell sync), so one run pins the
+        // atomic-write cleanup for both.
+        const fixed = await run("bun", [cli, "--root", root, "--update-status"], { env: { ...process.env, HOME: home } })
+        expect(fixed.stdout).toContain("row(s) moved to log")
+        expect(fixed.stdout).toContain("cell(s) synced")
+        const state = await readFile(join(directory, "state.md"), "utf8")
+        // Final content correct: tracking row gone from the table, HIGIENE +
+        // SYNC entries appended, D1 synced to approved.
+        const table = state.slice(0, state.indexOf("## Log"))
+        expect(table).not.toContain("PR #86")
+        expect(state).toContain("HIGIENE backlog — consolidação")
+        expect(state).toContain("SYNC células de estado")
+        expect(parseState(state).tasks[0].status).toBe("approved")
+        // A crash mid-write is untestable — atomicity is structural: no
+        // `*.tmp.*` file may remain next to the ledger.
+        const leftovers = (await readdir(directory)).filter((name) => name.includes(".tmp."))
+        expect(leftovers).toEqual([])
+      } finally {
+        await rm(home, { recursive: true, force: true })
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("summary splits malformed rows into tracking and report-only classes", async () => {
     const root = await mkdtemp(join(tmpdir(), "pop-hygiene-cli-"))
     const directory = join(root, ".orchestration", "demo")
