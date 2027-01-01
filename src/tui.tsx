@@ -20,6 +20,7 @@ import {
   loadPlans,
   resolveOrchestrationRoot,
   taskCounts,
+  ORCHESTRATION_DIRNAME,
   type PlanSnapshot,
   type PlanTask,
   type TaskStatus,
@@ -30,7 +31,9 @@ import { annotateTarget, nextDeliverable, resumePrompt, writeIntent } from "./co
 import { defaultMatrixPath, describeLaunch, preflight, readMatrix, resolvePlannotatorBinary } from "./core/launch.ts"
 import { observeRoles, chipFrom, type Observado, type ReconcileChip } from "./core/reconcile.ts"
 import { openPanelFromAnyRoute } from "./core/panel-flow.ts"
+import { applyHygieneFix } from "./core/hygiene.ts"
 import { spawn } from "node:child_process"
+import { join } from "node:path"
 
 /** Slot content name; also the argument of `ui.panel.open`. */
 const PANEL_NAME = "plan.overview"
@@ -632,6 +635,29 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
     if (index >= 0) setCursor(index)
   }
 
+  /**
+   * Structural hygiene for the selected plan (`h`): malformed backlog rows are
+   * moved to the log and a missing PLAN.md is replaced by a generated pointer.
+   * Status sync is deliberately NOT part of the keybinding — it is judgement
+   * work the CLI's `--update-status` owns. All logic lives in core/hygiene.ts;
+   * this only picks the target, toasts the outcome, and re-reads the ledger.
+   */
+  const runHygiene = async () => {
+    const current = plansView() ? plans()[planCursor()] : plan()
+    if (!current) return
+    const root = await currentRoot()
+    const result = await applyHygieneFix(join(root, ORCHESTRATION_DIRNAME, current.slug))
+    const parts = [
+      `${result.rowsMoved.length} row(s) moved`,
+      result.planPointerCreated ? "PLAN.md pointer created" : "PLAN.md present",
+      `${result.staleCandidates.length} stale candidate(s)`,
+    ]
+    context.ui.toast.show({
+      message: `hygiene: ${parts.join(" · ")}${result.backup !== undefined ? ` (backup: ${result.backup})` : ""}`,
+    })
+    void refresh()
+  }
+
   context.keymap.layer(() => ({
     // Without this the letters stay live while the prompt holds focus: typing "q"
     // in a message would close the panel.
@@ -661,6 +687,15 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
         run: () => {
           openInPlannotator().catch((cause: unknown) =>
             context.ui.toast.show({ message: `annotate failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
+          )
+        },
+      },
+      {
+        id: "plan.panel.hygiene",
+        bind: "h",
+        run: () => {
+          runHygiene().catch((cause: unknown) =>
+            context.ui.toast.show({ message: `hygiene failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
           )
         },
       },
@@ -753,8 +788,8 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
 
             <text fg={colors.dim}>
               {detail()
-                ? "↑/↓ other · return back · s resume/launch · o annotate · p plans · q close"
-                : "↑/↓ move · n next · return details · s resume/launch · o annotate · g gates · p plans · q close"}
+                ? "↑/↓ other · return back · s resume/launch · o annotate · h hygiene · p plans · q close"
+                : "↑/↓ move · n next · return details · s resume/launch · o annotate · g gates · h hygiene · p plans · q close"}
             </text>
           </box>
         )}

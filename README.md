@@ -154,6 +154,7 @@ a plan started later still appears.
 | `n` | jump to the next deliverable that is not approved |
 | `s` | resume: preflight, confirm, then launch a run for the selected deliverable |
 | `o` | open the plan in Plannotator for review/annotation |
+| `h` | hygiene: move malformed backlog rows into the log and create a missing `PLAN.md` pointer (status sync is CLI-only — see [Plan hygiene](#plan-hygiene)) |
 | `r` | re-read the ledger now |
 | `f` | fullscreen |
 | `escape` / `q` | close |
@@ -337,6 +338,42 @@ The plugin is installed globally (`@plannotator/opencode` in `opencode.json`) wi
 
 `planningAgents` is why the coordinator can submit a plan for review through
 Plannotator's `submit_plan`; the default only covers the built-in `plan` agent.
+
+## Plan hygiene
+
+The ledger accumulates three kinds of dirt during execution. The panel key `h`
+(and `bun bin/hygiene.ts` on the CLI) clean them — detection is pure, repairs are
+lossless, and status sync never guesses.
+
+- **Malformed backlog rows** — append-only PR-tracking rows written during
+  execution whose cell count differs from the `## Delivery backlog` header. The
+  parser deliberately gives short rows no status, so they inflate the
+  deliverable denominator and pin the progress bar. Hygiene moves the row's FULL
+  raw text into an appended log entry («HIGIENE backlog — consolidação») and
+  deletes the row from the table — recoverable through git history. Precedent:
+  newsletter-onda2's «consolidação 16→10 linhas».
+- **Missing `PLAN.md`** — the plan document often lives outside the workspace. A
+  generated pointer records the ledger's `- **Plan ref:**` line and links to
+  `state.md` and `LAB-CERTIFICATION.md`; an existing file is never overwritten.
+- **Stale status cells** — a plan can be certified while its backlog still says
+  pending/in_progress. This is judgement work: the tool proposes a sync only
+  when exactly one distinct log entry mentions the deliverable with an approval
+  keyword (word-boundary — `D1` never matches `D10`), and otherwise reports the
+  candidate untouched.
+
+`state.md` is backed up to
+`~/.local/state/opencode/plan-orchestrator-panel/hygiene-backups/<timestamp>/`
+before its first write of any run.
+
+```bash
+bun bin/hygiene.ts                 # dry-run over all plans; exit 1 when issues found (CI gate)
+bun bin/hygiene.ts <slug> --json   # machine-readable report for one plan
+bun bin/hygiene.ts --fix           # structural repairs (rows + pointers), with backups
+bun bin/hygiene.ts --update-status # additionally apply evidenced syncs (implies --fix)
+```
+
+The panel key (`h`) runs the structural repairs only — status sync stays behind
+the CLI's explicit `--update-status` flag.
 
 ## Web
 
