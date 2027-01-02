@@ -1197,6 +1197,29 @@ export async function loadPlans(root: string): Promise<PlanSnapshot[]> {
 }
 
 /**
+ * Loads every plan *near* `root`: the ones under `root` itself plus those owned
+ * by any immediate child directory that keeps its own `.orchestration/`.
+ *
+ * A session is usually opened at a workspace parent (the session directory, or
+ * `$HOME`) while a plan lives one level down in a nested repository. Resolving
+ * and listing a single root would show the parent's plans and silently hide the
+ * nested one, so the panel lists the union instead. Merged newest-activity-first
+ * and deduplicated by plan directory, so the same plan is never listed twice but
+ * two roots that happen to share a slug are both kept.
+ */
+export async function loadPlansNearby(root: string): Promise<PlanSnapshot[]> {
+  const roots = [...new Set([root, ...(await scanChildren(root))])]
+  const loaded = await Promise.all(roots.map((candidate) => loadPlans(candidate)))
+  const byDirectory = new Map<string, PlanSnapshot>()
+  for (const plans of loaded) {
+    for (const plan of plans) {
+      if (!byDirectory.has(plan.directory)) byDirectory.set(plan.directory, plan)
+    }
+  }
+  return [...byDirectory.values()].sort((left, right) => right.updatedAt - left.updatedAt)
+}
+
+/**
  * Finds the directory that owns `.orchestration/`, walking up from `start`.
  *
  * The orchestrator writes into the repository it runs in, which may be a

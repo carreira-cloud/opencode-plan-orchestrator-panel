@@ -12,7 +12,7 @@
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
-import { loadPlans, resolveOrchestrationRoot, type PlanSnapshot } from "./state.ts"
+import { loadPlansNearby, resolveOrchestrationRoot, type PlanSnapshot } from "./state.ts"
 import { renderMetrics } from "./metrics.ts"
 import { renderPlansPage } from "./web.ts"
 import { auditPlan } from "./audit.ts"
@@ -141,7 +141,7 @@ export function createHandler(options: PlanServerOptions = {}): (request: Incomi
     // A root is remembered only once it actually holds plans, so a plan started
     // after the plugin loaded still shows up on the next scrape.
     const root = options.root ?? sticky ?? (await resolveOrchestrationRoot(starts))
-    const plans = await loadPlans(root)
+    const plans = await loadPlansNearby(root)
     if (plans.length > 0) sticky = root
     cache = { at: now, root, plans }
     return cache

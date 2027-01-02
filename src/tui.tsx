@@ -17,7 +17,7 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import type { PanelInput } from "@opencode/plugin/tui/context"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import {
-  loadPlans,
+  loadPlansNearby,
   resolveOrchestrationRoot,
   taskCounts,
   ORCHESTRATION_DIRNAME,
@@ -388,7 +388,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
   const refresh = async () => {
     try {
       const root = await currentRoot()
-      setPlans(await loadPlans(root))
+      setPlans(await loadPlansNearby(root))
       setError(undefined)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -813,7 +813,7 @@ function FooterStatus() {
 
   const refresh = async () => {
     try {
-      const plans = await loadPlans(await resolveRoot(context.location))
+      const plans = await loadPlansNearby(await resolveRoot(context.location))
       const newest = plans[0]
       if (newest) {
         const audit = auditPlan(newest, { rules: METRIC_RULES })
@@ -935,7 +935,7 @@ export default Plugin.define({
             const root = await resolveRoot(context.location)
             let plans: readonly PlanSnapshot[]
             try {
-              plans = await loadPlans(root)
+              plans = await loadPlansNearby(root)
             } catch (cause) {
               context.ui.toast.show({ message: `plan panel: ${cause instanceof Error ? cause.message : cause}` })
               return

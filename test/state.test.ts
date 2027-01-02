@@ -8,7 +8,11 @@
  */
 
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, mkdir, utimes, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
+  loadPlansNearby,
   normalizeStatus,
   parsePlanDoc,
   parseState,
@@ -560,5 +564,52 @@ describe("final review, invariants and commits", () => {
     const withoutCommits = parseState("# Orchestration state — x\n\n## Assumptions\n- none\n")
     expect(withoutCommits.commitRows).toBeNull()
     expect(withoutCommits.escalationCount).toBeNull()
+  })
+})
+
+describe("loadPlansNearby", () => {
+  async function writePlan(directory: string, slug: string, mtime: Date): Promise<void> {
+    const planDir = join(directory, ".orchestration", slug)
+    await mkdir(planDir, { recursive: true })
+    const statePath = join(planDir, "state.md")
+    await writeFile(statePath, "# " + slug, "utf8")
+    await utimes(statePath, mtime, mtime)
+  }
+
+  test("merges plans from the root and its immediate children", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "pop-nearby-"))
+    await writePlan(parent, "parent-plan", new Date("2026-01-01T00:00:00Z"))
+    await writePlan(join(parent, "nested-repo"), "child-plan", new Date("2026-01-02T00:00:00Z"))
+
+    const plans = await loadPlansNearby(parent)
+    expect(plans.map((plan) => plan.slug).sort()).toEqual(["child-plan", "parent-plan"])
+  })
+
+  test("orders merged plans by newest activity across roots", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "pop-nearby-"))
+    await writePlan(parent, "old-plan", new Date("2026-01-01T00:00:00Z"))
+    await writePlan(join(parent, "repo"), "new-plan", new Date("2026-01-02T00:00:00Z"))
+
+    const plans = await loadPlansNearby(parent)
+    expect(plans.map((plan) => plan.slug)).toEqual(["new-plan", "old-plan"])
+  })
+
+  test("returns just the root's plans when no child owns a plan directory", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "pop-nearby-"))
+    await writePlan(parent, "solo-plan", new Date("2026-01-01T00:00:00Z"))
+    await mkdir(join(parent, "child-without-plans"), { recursive: true })
+
+    const plans = await loadPlansNearby(parent)
+    expect(plans.map((plan) => plan.slug)).toEqual(["solo-plan"])
+  })
+
+  test("keeps same-named plans from different roots instead of collapsing them", async () => {
+    const parent = await mkdtemp(join(tmpdir(), "pop-nearby-"))
+    await writePlan(parent, "shared-slug", new Date("2026-01-01T00:00:00Z"))
+    await writePlan(join(parent, "repo"), "shared-slug", new Date("2026-01-02T00:00:00Z"))
+
+    const plans = await loadPlansNearby(parent)
+    expect(plans).toHaveLength(2)
+    expect(new Set(plans.map((plan) => plan.directory)).size).toBe(2)
   })
 })
