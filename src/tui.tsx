@@ -18,9 +18,12 @@ import type { PanelInput } from "@opencode/plugin/tui/context"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Accessor } from "solid-js"
 import {
   loadPlansNearby,
+  phaseCounts,
+  planPhase,
   resolveOrchestrationRoot,
   taskCounts,
   ORCHESTRATION_DIRNAME,
+  type PhaseFilter,
   type PlanSnapshot,
   type PlanTask,
   type TaskStatus,
@@ -329,13 +332,20 @@ function GatesView(props: { audit: PlanAudit; colors: Colors; width: number }) {
 /** All plans, so the panel can switch without going back to the slash command. */
 function PlansView(props: {
   plans: readonly PlanSnapshot[]
+  phase: PhaseFilter
+  counts: Record<PhaseFilter, number>
   cursor: number
   colors: Colors
   width: number
 }) {
   return (
     <box flexDirection="column">
-      <text fg={props.colors.accent}>{"Plans"}</text>
+      <text fg={props.colors.accent}>
+        {`Plans · ${props.phase} · ${props.plans.length}/${props.counts.all} shown (${props.counts.open} open · ${props.counts.ongoing} ongoing · ${props.counts.closed} closed)`}
+      </text>
+      <Show when={props.plans.length === 0 && props.phase !== "all"}>
+        <text fg={props.colors.dim}>{`no plans in "${props.phase}" — press t to cycle`}</text>
+      </Show>
       <For each={props.plans}>
         {(entry, index) => (
           <box flexDirection="row">
@@ -353,7 +363,7 @@ function PlansView(props: {
           </box>
         )}
       </For>
-      <text fg={props.colors.dim}>{"↑/↓ select · return open · p back"}</text>
+      <text fg={props.colors.dim}>{"↑/↓ select · return open · t filter · p back"}</text>
     </box>
   )
 }
@@ -371,6 +381,8 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
   const [gates, setGates] = createSignal(false)
   const [plansView, setPlansView] = createSignal(false)
   const [planCursor, setPlanCursor] = createSignal(0)
+  /** Listing filter cycled with `t`; the detail view always shows the full ledger. */
+  const [phaseFilter, setPhaseFilter] = createSignal<PhaseFilter>("all")
   /** Path of the last queued resume intent, shown while it is pending. */
   const [queued, setQueued] = createSignal<string>()
   /** Blocks a second `s` while the first is still preflighting or confirming. */
@@ -407,6 +419,14 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
     return list.find((candidate) => candidate.slug === props.slug) ?? list[0]
   })
 
+  /** The plan listing honours the phase filter; the detail memo above stays on the full list. */
+  const visiblePlans = createMemo(() => {
+    const list = plans()
+    const filter = phaseFilter()
+    return filter === "all" ? list : list.filter((candidate) => planPhase(candidate) === filter)
+  })
+  const phaseTally = createMemo(() => phaseCounts(plans()))
+
   const counts = createMemo(() => (plan() ? taskCounts(plan()!) : undefined))
   // Ledger-only rules: the panel must not block on git while rendering.
   const audit = createMemo(() => (plan() ? auditPlan(plan()!, { rules: METRIC_RULES }) : undefined))
@@ -424,7 +444,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
   // A refresh can shrink the list under the cursor; without this the highlighted
   // row disappears and the next move jumps from a stale index.
   createEffect(() => {
-    const total = plans().length
+    const total = visiblePlans().length
     if (planCursor() > total - 1) setPlanCursor(Math.max(0, total - 1))
     const tasks = taskTotal()
     if (cursor() > tasks - 1) setCursor(Math.max(0, tasks - 1))
@@ -433,7 +453,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
   const move = (delta: number) => {
     // One binding, two lists: arrows move whichever list is on screen.
     if (plansView()) {
-      const total = plans().length
+      const total = visiblePlans().length
       if (total === 0) return
       setPlanCursor((value) => Math.min(total - 1, Math.max(0, value + delta)))
       return
@@ -445,7 +465,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
 
   const toggleDetail = () => {
     if (plansView()) {
-      const target = plans()[planCursor()]
+      const target = visiblePlans()[planCursor()]
       if (!target) return
       props.onSelect(target.slug)
       setPlansView(false)
@@ -454,6 +474,13 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
       return
     }
     setDetail((value) => !value)
+  }
+
+  /** Cycles the listing filter all → open → ongoing → closed → all, resetting the cursor. */
+  const cyclePhase = () => {
+    const cycle: readonly PhaseFilter[] = ["all", "open", "ongoing", "closed"]
+    setPhaseFilter((value) => cycle[(cycle.indexOf(value) + 1) % cycle.length])
+    setPlanCursor(0)
   }
 
   /**
@@ -466,7 +493,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
    * the binary is missing.
    */
   const openInPlannotator = async () => {
-    const current = plansView() ? plans()[planCursor()] : plan()
+    const current = plansView() ? visiblePlans()[planCursor()] : plan()
     if (!current) return
 
     const target = annotateTarget(current)
@@ -530,7 +557,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
     if (launching()) return
     setLaunching(true)
     try {
-      const current = plansView() ? plans()[planCursor()] : plan()
+      const current = plansView() ? visiblePlans()[planCursor()] : plan()
       if (!current) return
       // The cursor is always meaningful in the plan view: `n` highlights the next
       // deliverable precisely so `s` targets it.
@@ -644,7 +671,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
    * picks the target, toasts the outcome, and re-reads the ledger.
    */
   const runHygiene = async () => {
-    const current = plansView() ? plans()[planCursor()] : plan()
+    const current = plansView() ? visiblePlans()[planCursor()] : plan()
     if (!current) return
     const root = await currentRoot()
     const result = await applyHygieneFix(join(root, ORCHESTRATION_DIRNAME, current.slug))
@@ -673,6 +700,7 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
       { id: "plan.panel.detail.return", bind: "return", run: toggleDetail },
       { id: "plan.panel.gates", bind: "g", run: () => setGates((value) => !value) },
       { id: "plan.panel.plans", bind: "p", run: () => setPlansView((value) => !value) },
+      { id: "plan.panel.cycle-filter", bind: "t", run: cyclePhase },
       { id: "plan.panel.next-deliverable", bind: "n", run: focusNext },
       {
         id: "plan.panel.resume",
@@ -729,7 +757,14 @@ function PlanPanel(props: { panel: PanelInput; slug: string; root: string; obser
       </Show>
 
       <Show when={plansView() && loaded()}>
-        <PlansView plans={plans()} cursor={planCursor()} colors={colors} width={props.panel.width} />
+        <PlansView
+          plans={visiblePlans()}
+          phase={phaseFilter()}
+          counts={phaseTally()}
+          cursor={planCursor()}
+          colors={colors}
+          width={props.panel.width}
+        />
       </Show>
 
       <Show when={plansView() ? undefined : plan()}>

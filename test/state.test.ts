@@ -16,10 +16,15 @@ import {
   normalizeStatus,
   parsePlanDoc,
   parseState,
+  phaseCounts,
+  planPhase,
   resolveDeliverableId,
   reviewNumberOf,
   roundKind,
   taskCounts,
+  type PlanSnapshot,
+  type PlanTask,
+  type TaskStatus,
 } from "../src/core/state.ts"
 import { renderMetrics } from "../src/core/metrics.ts"
 
@@ -611,5 +616,135 @@ describe("loadPlansNearby", () => {
     const plans = await loadPlansNearby(parent)
     expect(plans).toHaveLength(2)
     expect(new Set(plans.map((plan) => plan.directory)).size).toBe(2)
+  })
+})
+
+
+/* -------------------------------------------------------------------------- */
+/* Plan listing phases                                                        */
+/* -------------------------------------------------------------------------- */
+
+describe("planPhase", () => {
+  const task = (status: TaskStatus): PlanTask => ({
+    id: "D1",
+    goal: "Ship it",
+    status,
+    statusRaw: status,
+    aligned: true,
+  })
+  const snapshot = (overrides: Partial<PlanSnapshot>): PlanSnapshot => ({
+    slug: "demo",
+    directory: "/tmp/demo",
+    title: "Demo",
+    tasks: [],
+    budget: [],
+    rounds: [],
+    roundColumns: "full",
+    finalReview: [],
+    invariants: [],
+    evidenceRefs: [],
+    hasEvidenceDir: false,
+    deliverables: 0,
+    approved: 0,
+    roundsRecorded: 0,
+    finalReviewRounds: 0,
+    commits: null,
+    escalations: [],
+    escalationCount: null,
+    sections: {
+      ledger: true,
+      budget: false,
+      finalReview: false,
+      invariants: false,
+      escalations: false,
+      acceptanceCriteria: false,
+      backlog: true,
+    },
+    certified: false,
+    updatedAt: 0,
+    warnings: [],
+    ...overrides,
+  })
+
+  test("certified plans are closed even with deliverables left", () => {
+    expect(planPhase(snapshot({ certified: true, deliverables: 3, approved: 1 }))).toBe("closed")
+  })
+
+  test("a fully approved backlog closes the plan", () => {
+    expect(planPhase(snapshot({ deliverables: 2, approved: 2 }))).toBe("closed")
+  })
+
+  test("a plan with no approvals and no active work is open", () => {
+    expect(planPhase(snapshot({ deliverables: 3, tasks: [task("pending")] }))).toBe("open")
+  })
+
+  test("in-progress, blocked or escalated work makes the plan on-going", () => {
+    expect(planPhase(snapshot({ deliverables: 2, tasks: [task("in_progress")] }))).toBe("ongoing")
+    expect(planPhase(snapshot({ deliverables: 2, tasks: [task("blocked")] }))).toBe("ongoing")
+    expect(planPhase(snapshot({ deliverables: 2, tasks: [task("escalated")] }))).toBe("ongoing")
+  })
+
+  test("partial approval without active work is on-going", () => {
+    expect(planPhase(snapshot({ deliverables: 3, approved: 1 }))).toBe("ongoing")
+  })
+
+  test("a plan with no backlog yet is open, not closed", () => {
+    expect(planPhase(snapshot({}))).toBe("open")
+  })
+})
+
+describe("phaseCounts", () => {
+  const task = (status: TaskStatus): PlanTask => ({
+    id: "D1",
+    goal: "Ship it",
+    status,
+    statusRaw: status,
+    aligned: true,
+  })
+  const snapshot = (overrides: Partial<PlanSnapshot>): PlanSnapshot => ({
+    slug: "demo",
+    directory: "/tmp/demo",
+    title: "Demo",
+    tasks: [],
+    budget: [],
+    rounds: [],
+    roundColumns: "full",
+    finalReview: [],
+    invariants: [],
+    evidenceRefs: [],
+    hasEvidenceDir: false,
+    deliverables: 0,
+    approved: 0,
+    roundsRecorded: 0,
+    finalReviewRounds: 0,
+    commits: null,
+    escalations: [],
+    escalationCount: null,
+    sections: {
+      ledger: true,
+      budget: false,
+      finalReview: false,
+      invariants: false,
+      escalations: false,
+      acceptanceCriteria: false,
+      backlog: true,
+    },
+    certified: false,
+    updatedAt: 0,
+    warnings: [],
+    ...overrides,
+  })
+
+  test("counts each phase and the total", () => {
+    const counts = phaseCounts([
+      snapshot({ slug: "open-one" }),
+      snapshot({ slug: "closed-one", certified: true }),
+      snapshot({ slug: "ongoing-one", deliverables: 2, tasks: [task("in_progress")] }),
+    ])
+    expect(counts).toEqual({ all: 3, open: 1, ongoing: 1, closed: 1 })
+  })
+
+  test("an empty listing zeroes every phase", () => {
+    expect(phaseCounts([])).toEqual({ all: 0, open: 0, ongoing: 0, closed: 0 })
   })
 })

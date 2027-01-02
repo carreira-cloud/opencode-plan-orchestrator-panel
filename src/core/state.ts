@@ -1317,3 +1317,35 @@ export function taskCounts(plan: PlanSnapshot): Record<TaskStatus, number> {
   for (const task of plan.tasks) counts[task.status] += 1
   return counts
 }
+
+
+/* -------------------------------------------------------------------------- */
+/* Plan listing phases                                                        */
+/* -------------------------------------------------------------------------- */
+
+/** Lifecycle phase a plan occupies in the plan listing filter. */
+export type PlanPhase = "open" | "ongoing" | "closed"
+
+/** Filter state of the plan listing: every phase, or just one. */
+export type PhaseFilter = "all" | PlanPhase
+
+/**
+ * Classifies a plan for the listing filter. Certification or a fully approved
+ * backlog closes it; no approvals and no active work means it has not started;
+ * anything in between is on-going.
+ */
+export function planPhase(plan: PlanSnapshot): PlanPhase {
+  if (plan.certified) return "closed"
+  if (plan.deliverables > 0 && plan.approved >= plan.deliverables) return "closed"
+  const counts = taskCounts(plan)
+  if (plan.approved === 0 && counts.in_progress + counts.blocked + counts.escalated === 0) return "open"
+  return "ongoing"
+}
+
+/** How many plans sit in each phase, plus the total, for the filter header. */
+export function phaseCounts(plans: readonly PlanSnapshot[]): Record<PhaseFilter, number> {
+  const counts: Record<PhaseFilter, number> = { all: plans.length, open: 0, ongoing: 0, closed: 0 }
+  for (const plan of plans) counts[planPhase(plan)] += 1
+  return counts
+}
+
